@@ -271,10 +271,74 @@ def check_http_front(env):
         os.environ.clear()
         os.environ.update(old_env)
 
+    results.update(check_http_keepalive())
+
     import subprocess as sp
     short = sp.run([sys.executable, os.path.join(ROOT, "reaper_mcp", "http_server.py")], capture_output=True, text=True,
                    env=dict(os.environ, REAPER_MCP_BEARER="short", REAPER_MCP_PORT="0"), timeout=30)
     results["short bearer refused at startup"] = short.returncode != 0 and "at least 32" in short.stderr
+    return results
+
+
+def check_http_keepalive():
+    """HTTP/1.1 keep-alive: many calls on one socket; a refused request's unread body never parses as the next request."""
+    import http.client
+    from http.server import ThreadingHTTPServer
+    from reaper_mcp import http_server
+
+    results = {}
+    token = "k" * 40
+    old_bearer, old_client = http_server.BEARER, http_server.CLIENT
+    http_server.BEARER = token
+    http_server.CLIENT = http_server.StdioClient([sys.executable, "-c", FAKE_CHILD])
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    auth = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=10)
+        ok, socks = True, set()
+        for i in range(20):
+            conn.request("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call"}), auth)
+            r = conn.getresponse()
+            body = json.loads(r.read())
+            ok &= r.version == 11 and r.status == 200 and body["id"] == i and not r.will_close
+            socks.add(id(conn.sock))
+        results["keep-alive: 20 calls on one HTTP/1.1 socket"] = ok and len(socks) == 1
+        conn.request("POST", "/mcp", json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}), auth)
+        r = conn.getresponse()
+        results["keep-alive: 202 has Content-Length 0"] = (r.status == 202 and r.getheader("Content-Length") == "0"
+                                                          and r.read() == b"" and not r.will_close)
+        conn.request("GET", "/health")
+        r = conn.getresponse()
+        results["keep-alive: /health keeps the socket"] = r.status == 200 and r.read() and not r.will_close
+        conn.close()
+
+        for label, path, hdrs in (("401", "/mcp", {"Authorization": "Bearer wrong"}), ("404", "/nope", auth)):
+            conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=10)
+            smuggled = "POST /mcp HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}"
+            conn.request("POST", path, smuggled, hdrs)
+            r = conn.getresponse()
+            r.read()
+            results[f"refused {label} with an unread body closes the socket"] = (
+                r.status == int(label) and r.will_close and r.getheader("Connection") == "close")
+            conn.close()
+
+        conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=10)
+        conn.putrequest("POST", "/mcp")
+        for k, v in auth.items():
+            conn.putheader(k, v)
+        conn.putheader("Transfer-Encoding", "chunked")
+        conn.endheaders()
+        conn.send(b"2\r\n{}\r\n0\r\n\r\n")
+        r = conn.getresponse()
+        r.read()
+        results["chunked body refused and the socket closed"] = r.status == 413 and r.will_close
+        conn.close()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        http_server.CLIENT._kill()
+        http_server.BEARER, http_server.CLIENT = old_bearer, old_client
     return results
 
 

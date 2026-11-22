@@ -146,25 +146,43 @@ CLIENT = StdioClient()  # the child starts on the first request
 
 
 class Handler(BaseHTTPRequestHandler):
+    # Keep-alive: an HTTP/1.0 close after every response tripped undici's paused-parser assert and quit Gamut.
+    protocol_version = "HTTP/1.1"
+    timeout = 75  # idle keep-alive sockets; undici drops its own after ~4 s
+
     def log_message(self, fmt: str, *args) -> None:
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
-    def _send(self, code: int, body: bytes, content_type: str, extra: dict | None = None) -> None:
+    def _send(self, code: int, body: bytes, content_type: str, extra: dict | None = None, close: bool = False) -> None:
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
+        if close:  # the request body is still unread: drop the socket rather than parse it as the next request
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         self.wfile.write(body)
 
-    def _unauthorized(self) -> None:
+    def _body_length(self) -> int | None:
+        """Content-Length of the request, 0 if none, None if unreadable (chunked, malformed, too big)."""
+        if self.headers.get("Transfer-Encoding"):
+            return None
+        try:
+            n = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            return None
+        return n if 0 <= n <= MAX_BODY else None
+
+    def _unauthorized(self, close: bool) -> None:
         self._send(
             401,
             b'{"error":"unauthorized"}',
             "application/json",
             {"WWW-Authenticate": 'Bearer realm="reaper-mcp"'},
+            close=close,
         )
 
     def _auth_ok(self) -> bool:
@@ -174,30 +192,33 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(header.encode(), f"Bearer {BEARER}".encode())
 
     def do_GET(self) -> None:  # noqa: N802
+        unread = self._body_length() != 0
         if self.path.split("?", 1)[0] in ("/healthz", "/health"):
-            self._send(200, b'{"ok":true}', "application/json")
+            self._send(200, b'{"ok":true}', "application/json", close=unread)
             return
         if not self._auth_ok():
-            self._unauthorized()
+            self._unauthorized(close=unread)
             return
-        self._send(405, b'{"error":"use POST"}', "application/json")
+        self._send(405, b'{"error":"use POST"}', "application/json", close=unread)
 
     def do_POST(self) -> None:  # noqa: N802
+        n = self._body_length()
+        unread = n != 0
         path = self.path.split("?", 1)[0]
         if path not in ("/", "/mcp"):
-            self._send(404, b'{"error":"not found"}', "application/json")
+            self._send(404, b'{"error":"not found"}', "application/json", close=unread)
             return
         if not self._auth_ok():
-            self._unauthorized()
+            self._unauthorized(close=unread)
             return
-        try:
-            n = int(self.headers.get("Content-Length") or "0")
-        except ValueError:
-            n = -1
-        if not 0 <= n <= MAX_BODY:
-            self._send(413, b'{"error":"bad Content-Length"}', "application/json")
+        if n is None:
+            self._send(413, b'{"error":"bad Content-Length (max 16 MiB, no chunked bodies)"}', "application/json",
+                       close=True)
             return
-        raw = self.rfile.read(n) if n else b"{}"
+        raw = self.rfile.read(n) if n else b""
+        if len(raw) != n:  # client hung up mid-body
+            self.close_connection = True
+            return
         try:
             msg = json.loads(raw.decode("utf-8") or "{}")
         except ValueError:
