@@ -1509,6 +1509,84 @@ def test_ears_render_and_attach():
 
 
 
+
+# ---------------------------------------------------------------- sync.lua
+
+def sync_panel(tmp_proj=True):
+    p = studio_panel()
+    proj_dir = p.tmp / "Band Song"
+    proj_dir.mkdir()
+    proj = str(proj_dir / "Song.RPP")
+    p.lua.globals().PROJ_PATH = proj
+    p.lua.execute(r"""
+      reaper.EnumProjects = function() return 0, PROJ_PATH end
+      SAVED, OPENED = 0, {}
+      reaper.Main_SaveProject = function() SAVED = SAVED + 1 end
+      reaper.Main_openProject = function(path) OPENED[#OPENED + 1] = path end
+    """)
+    return p, proj
+
+
+def sync_cmds(p):
+    return [c for c in p.lua_list(p.lua.globals().CMDS) if " sync --json " in c]
+
+
+def sync_answer(p, cmd, body):
+    base = re.search(r"""> '([^']+sync[^']+)\.out'""", cmd).group(1)
+    Path(base + ".out").write_text(json.dumps(body) + "\n")
+    Path(base + ".done").write_text("0")
+    p.m.poll_http()
+
+
+def test_sync_chip_and_pull():
+    if OS_NAME.startswith("Win"):
+        return  # same logic; the background command line differs (covered by the recover test)
+    p, proj = sync_panel()
+    check("sync: loaded next to the panel", p.m.bandsync is not None
+          and p.lua.globals().EXT_STATE["Hibiki/error"] is None, p.lua.globals().EXT_STATE["Hibiki/error"])
+    bs = p.m.bandsync
+    bs.tick()
+    check("sync: an unshared project starts no background process", sync_cmds(p) == [])
+    p.lua.execute("RET.InvisibleButton = function(_, id) return id == '##chip_sync' end")
+    bs.chip()
+    p.lua.execute("RET.InvisibleButton = nil")
+    cmds = sync_cmds(p)
+    check("sync: the chip checks the song's status for this project", len(cmds) == 1
+          and ("status '%s'" % proj) in cmds[0], cmds)
+    sync_answer(p, cmds[0], {"joined": True, "bound": True, "song": "Band Song", "base": 3, "head": 4,
+                             "lock": None, "changed": [], "versions": [], "me": "m1", "rpp": proj})
+    check("sync: status lands", bs.SY.st.head == 4 and bs.SY.busy is None)
+    labels = []
+    p.lua.execute("RET.InvisibleButton = nil")
+    bs.chip()
+    ui = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "DrawList_AddText"]
+    check("sync: the chip says the server is ahead", any("v3 · pull" == u.args[5] for u in ui if u.args.n >= 5),
+          [u.args[5] for u in ui[-3:]])
+    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Pull v4' end")
+    bs.popup()
+    p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
+    cmds = sync_cmds(p)
+    check("sync: Pull saves first, then runs `hibiki sync pull`", p.lua.globals().SAVED == 1
+          and ("pull '%s'" % proj) in cmds[-1], cmds[-1:])
+    sync_answer(p, cmds[-1], {"n": 4, "by": "Bob", "message": "bass", "downloaded": 2, "bytes": 10,
+                              "deleted": [], "backup": None, "rpp": proj, "meta": {}})
+    opened = p.lua_list(p.lua.globals().OPENED)
+    check("sync: the pulled project is reopened without a save prompt", opened == ["noprompt:" + proj], opened)
+    check("sync: then the status is checked again", "status" in sync_cmds(p)[-1])
+
+
+def test_sync_error_shown():
+    if OS_NAME.startswith("Win"):
+        return
+    p, proj = sync_panel()
+    bs = p.m.bandsync
+    p.lua.execute("RET.InvisibleButton = function(_, id) return id == '##chip_sync' end")
+    bs.chip()
+    p.lua.execute("RET.InvisibleButton = nil")
+    sync_answer(p, sync_cmds(p)[-1], {"error": "not joined yet"})
+    check("sync: a CLI error is kept for the popup", bs.SY.err == "not joined yet" and bs.SY.busy is None, bs.SY.err)
+
+
 def test_saved_versions():
     if OS_NAME.startswith("Win"):
         return  # the paths use \\ there, which this host's filesystem can't take; the logic is the same

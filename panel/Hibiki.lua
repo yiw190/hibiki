@@ -305,6 +305,7 @@ local S = {
   greqs = {}, greq_at = 0, gans = {}, card_h = {}, gen = 0,
   files = {}, uploading = false, -- attachments waiting to be sent: { path, name }
 }
+local bandsync -- panel/sync.lua: share the project with the band (Sync chip)
 local studio -- panel/studio.lua: turn receipts, playback meter, audition rack, Ears (loaded before the first frame)
 local function sval(v) return type(v) == 'string' and v or (type(v) == 'number' and tostring(v)) or nil end
 local function is_acp() return S.agent:sub(1, 4) == 'acp-' end
@@ -3059,6 +3060,18 @@ do
     if ok and type(mod) == 'table' then studio = mod
     else reaper.SetExtState(EXT, 'error', 'studio.lua: ' .. tostring(mod):sub(1, 2000), false) end
   end
+  path = dir .. 'sync.lua' -- band sync (`hibiki sync`): optional like studio.lua
+  f = io.open(path, 'rb')
+  if f then
+    f:close()
+    local ok, mod = pcall(dofile, path)
+    if ok and type(mod) == 'function' then
+      ok, mod = pcall(mod, { ImGui = ImGui, ctx = ctx, C = C, decode = decode, q = q, cli = REC.cli, chip = chip,
+        primary = primary, wrapped = wrapped, show_tip = show_tip, truncate = truncate })
+    end
+    if ok and type(mod) == 'table' then bandsync = mod
+    else reaper.SetExtState(EXT, 'error', 'sync.lua: ' .. tostring(mod):sub(1, 2000), false) end
+  end
 end
 
 local function frame()
@@ -3075,6 +3088,7 @@ local function frame()
   poll_stream()
   pm('sse')
   if studio then studio.tick(t0) end
+  if bandsync then bandsync.tick() end
   if S.err_turn and t0 - S.err_turn > ERR.wait then ERR.settle() end
   demo_tick(t0)
   if S.title_checks and S.title_checks[1] and t0 >= S.title_checks[1] then
@@ -3249,6 +3263,7 @@ local function frame()
       ImGui.SameLine(ctx, 0, 4)
       context_chip()
       if studio then ImGui.SameLine(ctx, 0, 4); studio.ears_chip() end
+      if bandsync then ImGui.SameLine(ctx, 0, 4); bandsync.chip() end
       local hint = (S.ime and #S.ime > 0) and ('Pinyin: ' .. S.ime) or (studio and studio.hint())
         or (S.uploading and ('Uploading ' .. S.uploading .. (S.uploading == 1 and ' file…' or ' files…')))
         or 'Enter to send'
@@ -3308,6 +3323,6 @@ if HIBIKI_TEST then -- panel/test_panel.py drives the panel from here, without a
     greq_card = greq_card, decode = decode, jstr = jstr, context = CX.context, sel_tick = CX.sel_tick, SEL = CX.SEL,
     ONB = ONB, REC = REC, UPD = UPD, DIR = DIR, q = q, F = F, layout_md = MD.layout_md, md_layout = MD.md_layout,
     draw_log = draw_log, truncate = truncate, frame = frame, refresh_messages = refresh_messages,
-    demo_tick = demo_tick, studio = studio, card_list = card_list, ATT = ATT }
+    demo_tick = demo_tick, studio = studio, bandsync = bandsync, card_list = card_list, ATT = ATT }
 end
 reaper.defer(safe_frame)

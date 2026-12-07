@@ -52,6 +52,7 @@ with open(big, "wb") as f:
         f.write(os.urandom(1 << 20))
 rpp = os.path.join(A, "Song.RPP")
 open(rpp, "w").write(f'''<REAPER_PROJECT 0.1 "7.0"
+  TITLE "{SONG}"
   <TRACK
     <ITEM
       <SOURCE WAVE

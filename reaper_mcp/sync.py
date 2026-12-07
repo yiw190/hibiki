@@ -376,12 +376,23 @@ def cmd_bind(a):
 
 def cmd_status(a):
     root, state = find_project(a.project)
-    need_bound(state)
-    cli = Client(load_config())
+    if not os.path.exists(CONFIG):
+        out(a, {"joined": False, "bound": False}, "not joined: `hibiki sync join <invite link> --name <your name>`")
+        return 0
+    cfg = load_config()
+    if not state.get("song"):
+        cli = Client(cfg)
+        songs = ok(cli.req("GET", "/songs"))
+        out(a, {"joined": True, "bound": False, "name": cfg.get("name"), "room": cfg.get("room"),
+                "songs": [s["song"] for s in songs]},
+            "not bound: `hibiki sync bind <project.RPP> --song NAME`")
+        return 0
+    cli = Client(cfg)
     info = ok(cli.req("GET", cli.song_path(state["song"]) + "?limit=10"))
     changed = changed_paths(root, state.get("snapshot", {})) if state.get("snapshot") else None
-    data = {"song": state["song"], "base": state.get("base", 0), "head": info["head"], "lock": info["lock"],
-            "changed": changed, "versions": info["versions"], "me": load_config().get("id")}
+    data = {"joined": True, "bound": True, "song": state["song"], "base": state.get("base", 0), "head": info["head"],
+            "lock": info["lock"], "changed": changed, "versions": info["versions"], "me": cfg.get("id"),
+            "name": cfg.get("name"), "rpp": os.path.join(root, state["rpp"])}
     lk = info["lock"]
     text = [f"song {state['song']}: you have v{data['base']}, server v{info['head']}"
             + (" (pull needed)" if info["head"] > data["base"] else ""),
