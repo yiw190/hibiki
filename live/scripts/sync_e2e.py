@@ -11,7 +11,7 @@ SONG = "E2E Song %d" % os.getpid()
 
 def admin(path, body):
     r = urllib.request.Request(f"{BASE}/api/admin/rooms/{ROOM}/{path}", data=json.dumps(body).encode(), method="POST",
-                               headers={"authorization": f"Bearer {KEY}", "content-type": "application/json"})
+                               headers={"authorization": f"Bearer {KEY}", "content-type": "application/json", "user-agent": "hibiki-sync-e2e"})
     return json.load(urllib.request.urlopen(r))
 
 
@@ -38,7 +38,7 @@ def check(cond, msg):
     print("  ok:", msg)
 
 
-inv = admin("invites", {"uses": 2})["url"].replace("http://live.yitian.wang", BASE)
+inv = admin("invites", {"uses": 2})["url"].replace("http://live.yitian.wang", BASE).replace("https://live.yitian.wang", BASE)
 for who in ("alice", "bob"):
     os.makedirs(os.path.join(TMP, who))
     run(who, "join", inv, "--name", who.title())
