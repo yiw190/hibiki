@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hibiki Live</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <strong>Hibiki Live</strong>
+  <span id="roomLabel" class="muted"></span>
+  <span id="wsState" class="chip">offline</span>
+  <span id="iceInfo" class="muted"></span>
+</header>
+
+<main id="gate" class="center">
+  <div class="card narrow">
+    <div id="gateMsg"></div>
+    <form id="joinForm" hidden>
+      <label>Your name <input id="nameInput" maxlength="40" required autocomplete="nickname"></label>
+      <button type="submit" class="primary">Join</button>
+    </form>
+    <button id="enterBtn" class="primary" hidden>Enter studio</button>
+    <p class="muted small">Desktop Chrome or Edge. Wear headphones.</p>
+  </div>
+</main>
+
+<main id="studio" hidden>
+  <section class="col">
+    <div class="card">
+      <h3>My media</h3>
+      <div class="row">
+        <label>Talk mic <select id="talkDev"></select></label>
+        <button id="talkBtn">Talk on</button>
+        <label class="check"><input type="checkbox" id="pttChk"> Push to talk (hold Space)</label>
+      </div>
+      <div class="row">
+        <label>Program source <select id="progSrc"></select></label>
+        <button id="progBtn">Start program</button>
+        <button id="devRefresh" title="Refresh device list">↻</button>
+      </div>
+      <div class="row">
+        <button id="screenBtn">Share screen</button>
+        <label>fps <select id="screenFps"><option>5</option><option selected>15</option><option>30</option></select></label>
+        <label>video <select id="screenKbps"><option value="1000">1 Mbps</option><option value="2500" selected>2.5 Mbps</option><option value="4000">4 Mbps</option></select></label>
+      </div>
+      <div class="row small">
+        <label class="check"><input type="checkbox" id="redChk"> RED on my program audio</label>
+        <label class="check"><input type="checkbox" id="relayChk"> Force relay (TURN)</label>
+      </div>
+      <div id="localState" class="mono small muted"></div>
+    </div>
+    <div id="peers"></div>
+  </section>
+  <aside class="card chat">
+    <h3>Chat</h3>
+    <div id="chatLog"></div>
+    <form id="chatForm"><input id="chatInput" placeholder="Message" autocomplete="off"><button>Send</button></form>
+  </aside>
+</main>
+
+<template id="peerTpl">
+  <div class="card peer">
+    <div class="row">
+      <strong class="pname"></strong>
+      <span class="chip pstate">new</span>
+      <span class="pmedia muted small"></span>
+    </div>
+    <video class="pvideo" autoplay playsinline></video>
+    <audio class="ptalk" autoplay></audio>
+    <div class="row small">
+      <label>program vol <input type="range" class="pvol" min="0" max="1" step="0.01" value="1"></label>
+      <label>talk vol <input type="range" class="tvol" min="0" max="1" step="0.01" value="1"></label>
+      <label>buffer <select class="pbuf"><option value="">auto</option><option>50</option><option>100</option><option>200</option><option>400</option><option>800</option></select> ms</label>
+      <label>ask quality <select class="pq"><option value="510">510k</option><option value="256">256k</option><option value="128">128k</option></select></label>
+    </div>
+    <pre class="pstats mono small"></pre>
+  </div>
+</template>
+
+<script src="/app.js"></script>
+</body>
+</html>

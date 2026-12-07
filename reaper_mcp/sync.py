@@ -1,0 +1,608 @@
+"""hibiki sync: share a REAPER project with the band through a Hibiki Live room.
+
+The server (live/src/sync.js) keeps per-song versions (base + 1 only, so nobody overwrites a version they
+haven't pulled), an advisory lock, and content-addressed files in R2. This side hashes, uploads only
+what's missing, downloads only what changed, and keeps a local snapshot in <project dir>/.hibiki/sync.json
+so it can tell "I changed this" from "they changed this".
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+PART = 32 * 1024 * 1024  # upload part / single PUT ceiling (server allows 95 MB; smaller = cheaper retries)
+CONFIG = os.path.join(os.path.expanduser("~"), ".config", "reaper-mcp", "sync.json")
+STATE_DIR = ".hibiki"
+STATE = os.path.join(STATE_DIR, "sync.json")
+UA = "hibiki-sync"
+SKIP_EXT = (".reapeaks", ".rpp-bak", ".rpp-undo", ".tmp", ".part")
+
+
+class SyncError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- config / http
+
+def load_config() -> dict:
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        raise SyncError("not joined yet: run `hibiki sync join <invite link> --name <your name>`")
+
+
+def save_json(path: str, data: dict) -> None:
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+class Client:
+    def __init__(self, cfg: dict):
+        self.base = cfg["url"].rstrip("/") + "/api/rooms/" + cfg["room"] + "/sync"
+        self.token = cfg["token"]
+
+    def req(self, method, path, body=None, data=None, headers=None, raw=False, timeout=60):
+        h = {"authorization": "Bearer " + self.token, "user-agent": UA}
+        if body is not None:
+            data = json.dumps(body).encode()
+            h["content-type"] = "application/json"
+        h.update(headers or {})
+        r = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
+        try:
+            resp = urllib.request.urlopen(r, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            try:
+                err = json.loads(e.read().decode())
+            except Exception:
+                err = {"error": f"HTTP {e.code}"}
+            err["status"] = e.code
+            return err if not raw else (e.code, err)
+        if raw:
+            return resp.status, resp
+        with resp:
+            return json.loads(resp.read().decode() or "null")
+
+    def song_path(self, song: str) -> str:
+        return "/songs/" + urllib.parse.quote(song, safe="")
+
+
+def ok(r):
+    if isinstance(r, dict) and "error" in r:
+        raise SyncError(r["error"])
+    return r
+
+
+def retry(fn, what, tries=4):
+    for i in range(tries):
+        try:
+            return fn()
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+            if i == tries - 1:
+                raise SyncError(f"{what}: {e}")
+            time.sleep(2 ** i)
+
+
+# ---------------------------------------------------------------- project files
+
+FILE_RE = re.compile(rb'^(\s*FILE\s+)("([^"]*)"|(\S+))(.*)$')
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def rel_inside(path: str, root: str):
+    """Project-relative path with '/' if path is inside root, else None."""
+    p = os.path.normcase(os.path.realpath(path))
+    r = os.path.normcase(os.path.realpath(root))
+    if p != r and not p.startswith(r.rstrip(os.sep) + os.sep):
+        return None
+    return os.path.relpath(os.path.realpath(path), os.path.realpath(root)).replace(os.sep, "/")
+
+
+def normalize_rpp(data: bytes, root: str):
+    """Rewrite media FILE lines to project-relative '/' paths. Returns (bytes, [rel paths], [outside paths])."""
+    out, refs, outside = [], [], []
+    for line in data.split(b"\n"):
+        m = FILE_RE.match(line.rstrip(b"\r"))
+        if not m:
+            out.append(line)
+            continue
+        raw = (m.group(3) if m.group(3) is not None else m.group(4)).decode("utf-8", "surrogateescape")
+        p = raw.replace("\\", "/")
+        is_abs = p.startswith("/") or re.match(r"^[A-Za-z]:/", p)
+        full = p if is_abs else os.path.join(root, *p.split("/"))
+        rel = rel_inside(full, root)
+        if rel is None:
+            outside.append(raw)
+            out.append(line)
+            continue
+        refs.append(rel)
+        cr = b"\r" if line.endswith(b"\r") else b""
+        out.append(m.group(1) + b'"' + rel.encode("utf-8", "surrogateescape") + b'"' + m.group(5) + cr)
+    return b"\n".join(out), refs, outside
+
+
+def scan(root: str, rpp_rel: str, snapshot: dict | None = None):
+    """Files that make up the project: the .RPP plus every media file it references.
+    Returns ({rel: {sha256, size, mtime}}, normalized_rpp_bytes, outside_refs, missing_refs)."""
+    snapshot = snapshot or {}
+    rpp_path = os.path.join(root, *rpp_rel.split("/"))
+    with open(rpp_path, "rb") as f:
+        data = f.read()
+    norm, refs, outside = normalize_rpp(data, root)
+    files, missing = {}, []
+    files[rpp_rel] = {"sha256": hashlib.sha256(norm).hexdigest(), "size": len(norm), "local": hashlib.sha256(data).hexdigest()}
+    for rel in sorted(set(refs)):
+        full = os.path.join(root, *rel.split("/"))
+        try:
+            st = os.stat(full)
+        except FileNotFoundError:
+            missing.append(rel)
+            continue
+        old = snapshot.get(rel)
+        if old and old.get("size") == st.st_size and old.get("mtime") == st.st_mtime_ns:
+            h = old["sha256"]
+        else:
+            h = sha256_file(full)
+        files[rel] = {"sha256": h, "size": st.st_size, "mtime": st.st_mtime_ns}
+    return files, norm, outside, missing
+
+
+def local_snapshot(root: str, files: dict) -> dict:
+    """Snapshot of files just written or hashed: their on-disk sha ("local" when the upload was rewritten)."""
+    snap = {}
+    for rel, f in files.items():
+        full = os.path.join(root, *rel.split("/"))
+        try:
+            st = os.stat(full)
+        except FileNotFoundError:
+            continue
+        h = f.get("local") or f["sha256"]
+        snap[rel] = {"sha256": h, "size": st.st_size, "mtime": st.st_mtime_ns}
+    return snap
+
+
+def changed_paths(root: str, snap: dict) -> list:
+    """Paths whose bytes on disk differ from the snapshot (missing counts as changed)."""
+    out = []
+    for rel, s in snap.items():
+        full = os.path.join(root, *rel.split("/"))
+        try:
+            st = os.stat(full)
+        except FileNotFoundError:
+            out.append(rel)
+            continue
+        if st.st_size == s["size"] and st.st_mtime_ns == s["mtime"]:
+            continue
+        if st.st_size != s["size"] or sha256_file(full) != s["sha256"]:
+            out.append(rel)
+    return out
+
+
+# ---------------------------------------------------------------- binding (per project dir)
+
+def find_project(arg: str):
+    path = os.path.abspath(os.path.expanduser(arg))
+    if os.path.isdir(path):
+        st = os.path.join(path, STATE)
+        if os.path.exists(st):
+            with open(st, encoding="utf-8") as f:
+                return path, json.load(f)
+        rpps = [n for n in os.listdir(path) if n.lower().endswith(".rpp")]
+        if len(rpps) != 1:
+            raise SyncError(f"{path}: give the .RPP file (found {len(rpps)} .RPP files)")
+        path = os.path.join(path, rpps[0])
+    root = os.path.dirname(path)
+    st = os.path.join(root, STATE)
+    state = {}
+    if os.path.exists(st):
+        with open(st, encoding="utf-8") as f:
+            state = json.load(f)
+    state.setdefault("rpp", os.path.basename(path))
+    if state["rpp"] != os.path.basename(path):
+        raise SyncError(f"this folder is bound to {state['rpp']}, not {os.path.basename(path)}")
+    return root, state
+
+
+def need_bound(state):
+    if not state.get("song"):
+        raise SyncError("this project isn't bound to a song yet: `hibiki sync bind <project.RPP> --song NAME`")
+
+
+def write_state(root, state):
+    save_json(os.path.join(root, STATE), state)
+
+
+# ---------------------------------------------------------------- transfer
+
+def upload(cli: Client, root: str, rel: str, f: dict, norm_rpp: bytes | None, log):
+    h = f["sha256"]
+    if norm_rpp is not None:
+        def put():
+            return cli.req("PUT", f"/blobs/{h}", data=norm_rpp, headers={"content-length": str(len(norm_rpp))})
+        return ok(retry(put, f"upload {rel}"))
+    full = os.path.join(root, *rel.split("/"))
+    size = f["size"]
+    if size <= PART:
+        with open(full, "rb") as fh:
+            data = fh.read()
+        return ok(retry(lambda: cli.req("PUT", f"/blobs/{h}", data=data, headers={"content-length": str(len(data))}, timeout=600),
+                        f"upload {rel}"))
+    r = ok(retry(lambda: cli.req("POST", f"/blobs/{h}/mpu", body={}), f"start upload {rel}"))
+    if r.get("existed"):
+        return r
+    uid = urllib.parse.quote(r["uploadId"], safe="")
+    parts = []
+    try:
+        with open(full, "rb") as fh:
+            n = 0
+            while True:
+                chunk = fh.read(PART)
+                if not chunk:
+                    break
+                n += 1
+                log(f"  part {n}/{(size + PART - 1) // PART} of {rel}")
+                p = ok(retry(lambda: cli.req("PUT", f"/blobs/{h}/mpu/{uid}/{n}", data=chunk,
+                                             headers={"content-length": str(len(chunk))}, timeout=600), f"upload {rel} part {n}"))
+                parts.append({"partNumber": p["partNumber"], "etag": p["etag"]})
+        return ok(retry(lambda: cli.req("POST", f"/blobs/{h}/mpu/{uid}/complete", body={"parts": parts}), f"finish {rel}"))
+    except Exception:
+        try:
+            cli.req("DELETE", f"/blobs/{h}/mpu/{uid}")
+        except Exception:
+            pass
+        raise
+
+
+def download(cli: Client, h: str, size: int, dest: str):
+    """Fetch blob h into dest (resumes a .part file, verifies the hash, then renames into place)."""
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    part = dest + ".part"
+    for attempt in range(4):
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        if have > size:
+            os.remove(part)
+            have = 0
+        hasher = hashlib.sha256()
+        if have:
+            with open(part, "rb") as fh:
+                for b in iter(lambda: fh.read(1 << 20), b""):
+                    hasher.update(b)
+        try:
+            if have < size:
+                hdr = {"range": f"bytes={have}-"} if have else {}
+                status, resp = cli.req("GET", f"/blobs/{h}", headers=hdr, raw=True, timeout=120)
+                if status not in (200, 206):
+                    raise SyncError(f"download {h[:12]}: {resp.get('error')}")
+                if status == 200 and have:
+                    have, hasher = 0, hashlib.sha256()
+                with resp, open(part, "ab" if have else "wb") as out:
+                    for b in iter(lambda: resp.read(1 << 20), b""):
+                        out.write(b)
+                        hasher.update(b)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
+            if attempt == 3:
+                raise
+            time.sleep(2 ** attempt)
+            continue
+        if hasher.hexdigest() == h:
+            os.replace(part, dest)
+            return
+        os.remove(part)
+    raise SyncError(f"download {h[:12]}: content didn't match its hash after retries")
+
+
+# ---------------------------------------------------------------- commands
+
+def out(a, data: dict, text: str):
+    if a.json:
+        print(json.dumps(data, ensure_ascii=False))
+    else:
+        print(text)
+
+
+def log_fn(a):
+    return (lambda s: print(s, file=sys.stderr, flush=True)) if not a.json or a.verbose else (lambda s: None)
+
+
+def cmd_join(a):
+    u = urllib.parse.urlparse(a.invite)
+    m = re.match(r"^/i/([a-z0-9-]{1,32})/([A-Za-z0-9_-]+)$", u.path)
+    if not m:
+        raise SyncError("expected an invite link like https://live.yitian.wang/i/<room>/<code>")
+    url = f"{u.scheme}://{u.netloc}"
+    req = urllib.request.Request(
+        f"{url}/api/rooms/{m.group(1)}/join", method="POST",
+        data=json.dumps({"invite": m.group(2), "name": a.name}).encode(),
+        headers={"content-type": "application/json", "user-agent": UA},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            res = json.load(r)
+    except urllib.error.HTTPError as e:
+        raise SyncError(json.loads(e.read().decode() or "{}").get("error", f"HTTP {e.code}"))
+    cfg = {"url": url, "room": res["room"], "token": res["token"], "name": res["name"], "id": res["id"]}
+    save_json(CONFIG, cfg)
+    try:
+        os.chmod(CONFIG, 0o600)
+    except OSError:
+        pass
+    out(a, {"room": cfg["room"], "name": cfg["name"]}, f"joined room {cfg['room']} as {cfg['name']}")
+    return 0
+
+
+def cmd_songs(a):
+    cli = Client(load_config())
+    songs = ok(cli.req("GET", "/songs"))
+    lines = [f"{s['song']:<30} v{s['head']:<4} {s.get('name') or '':<12} "
+             + (f"locked by {s['lock']['name']}" if s.get("lock") else "") for s in songs]
+    out(a, {"songs": songs}, "\n".join(lines) or "no songs yet")
+    return 0
+
+
+def cmd_bind(a):
+    root, state = find_project(a.project)
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$", a.song):
+        raise SyncError("song names: letters, digits, space, _ . - (max 64)")
+    cli = Client(load_config())
+    info = ok(cli.req("GET", cli.song_path(a.song)))
+    state.update(song=a.song, base=state.get("base", 0) if state.get("song") == a.song else 0)
+    state.setdefault("snapshot", {})
+    write_state(root, state)
+    msg = f"bound {state['rpp']} to song {a.song!r} (server has v{info['head']})"
+    if info["head"] and not state["base"]:
+        msg += "; run `hibiki sync pull` to get it (local changes are backed up first)"
+    out(a, {"song": a.song, "head": info["head"], "base": state["base"]}, msg)
+    return 0
+
+
+def cmd_status(a):
+    root, state = find_project(a.project)
+    need_bound(state)
+    cli = Client(load_config())
+    info = ok(cli.req("GET", cli.song_path(state["song"]) + "?limit=10"))
+    changed = changed_paths(root, state.get("snapshot", {})) if state.get("snapshot") else None
+    data = {"song": state["song"], "base": state.get("base", 0), "head": info["head"], "lock": info["lock"],
+            "changed": changed, "versions": info["versions"], "me": load_config().get("id")}
+    lk = info["lock"]
+    text = [f"song {state['song']}: you have v{data['base']}, server v{info['head']}"
+            + (" (pull needed)" if info["head"] > data["base"] else ""),
+            f"lock: {lk['name']} since {time.strftime('%m-%d %H:%M', time.localtime(lk['since'] / 1000))}" if lk else "lock: free",
+            "local changes: " + ("unknown (never synced)" if changed is None else (", ".join(changed) or "none"))]
+    for v in info["versions"]:
+        text.append(f"  v{v['n']:<4} {time.strftime('%m-%d %H:%M', time.localtime(v['ts'] / 1000))} {v['name']:<12} {v['message']}")
+    out(a, data, "\n".join(text))
+    return 0
+
+
+def cmd_lock(a):
+    root, state = find_project(a.project)
+    need_bound(state)
+    cli = Client(load_config())
+    if a.release:
+        r = ok(cli.req("DELETE", cli.song_path(state["song"]) + "/lock", body={"force": a.force}))
+        out(a, r, "lock released")
+        return 0
+    info = ok(cli.req("GET", cli.song_path(state["song"]) + "?limit=1"))
+    if info["head"] > state.get("base", 0) and not a.force:
+        raise SyncError(f"server has v{info['head']}, you have v{state.get('base', 0)}: pull before taking the lock")
+    r = ok(cli.req("POST", cli.song_path(state["song"]) + "/lock", body={"force": a.force, "note": a.note or ""}))
+    took = r.get("tookFrom")
+    out(a, r, "you hold the lock" + (f" (taken from {took['name']})" if took else ""))
+    return 0
+
+
+def cmd_commit(a):
+    log = log_fn(a)
+    root, state = find_project(a.project)
+    need_bound(state)
+    cfg = load_config()
+    cli = Client(cfg)
+    song = state["song"]
+    info = ok(cli.req("GET", cli.song_path(song) + "?limit=1"))
+    base = state.get("base", 0)
+    if info["head"] != base:
+        raise SyncError(f"server has v{info['head']}, you started from v{base}: pull first")
+    lk = info["lock"]
+    if lk and lk["memberId"] != cfg.get("id"):
+        raise SyncError(f"{lk['name']} holds the lock")
+    if not lk:
+        ok(cli.req("POST", cli.song_path(song) + "/lock", body={"note": "committing"}))
+
+    files, norm, outside, missing = scan(root, state["rpp"], state.get("snapshot"))
+    if outside:
+        raise SyncError("media outside the project folder (File > Save project as… with 'Copy all media'): "
+                        + "; ".join(outside[:10]))
+    if missing:
+        raise SyncError("the project uses files that aren't on disk: " + "; ".join(missing[:10]))
+    want = ok(cli.req("POST", "/blobs/missing", body={"hashes": sorted({f['sha256'] for f in files.values()})}))["missing"]
+    todo = [(rel, f) for rel, f in files.items() if f["sha256"] in set(want)]
+    seen = set()
+    total = sum(f["size"] for _, f in todo)
+    sent = 0
+    for i, (rel, f) in enumerate(todo, 1):
+        if f["sha256"] in seen:
+            continue
+        seen.add(f["sha256"])
+        log(f"upload {i}/{len(todo)} {rel} ({f['size'] / 1e6:.1f} MB)")
+        upload(cli, root, rel, f, norm if rel == state["rpp"] else None, log)
+        sent += f["size"]
+    manifest = {rel: {"sha256": f["sha256"], "size": f["size"]} for rel, f in files.items()}
+    if manifest == state.get("files") and not a.allow_empty:
+        if not lk:
+            cli.req("DELETE", cli.song_path(song) + "/lock", body={})
+        raise SyncError(f"nothing changed since v{base}")
+    meta = {"rpp": state["rpp"], "platform": sys.platform}
+    if a.meta:
+        meta.update(json.loads(a.meta))
+    r = ok(cli.req("POST", cli.song_path(song) + "/versions",
+                   body={"base": base, "message": a.message or "", "files": manifest, "meta": meta, "release": not a.keep_lock}))
+    state.update(base=r["n"], files=manifest, snapshot=local_snapshot(root, files))
+    write_state(root, state)
+    out(a, {"n": r["n"], "uploaded": len(seen), "bytes": sent, "files": len(files), "lock": r["lock"]},
+        f"committed v{r['n']}: {len(files)} files, uploaded {len(seen)} ({sent / 1e6:.1f} MB)"
+        + ("" if a.keep_lock else ", lock released"))
+    return 0
+
+
+def cmd_pull(a):
+    log = log_fn(a)
+    root, state = find_project(a.project)
+    need_bound(state)
+    cli = Client(load_config())
+    song = state["song"]
+    ver = "head" if a.version is None else str(a.version)
+    man = ok(cli.req("GET", cli.song_path(song) + "/versions/" + ver))
+    new = man["files"]
+    old = state.get("files", {})
+    snap = state.get("snapshot", {})
+    rpp = (man.get("meta") or {}).get("rpp") or state["rpp"]
+
+    def disk_sha(rel):
+        full = os.path.join(root, *rel.split("/"))
+        if not os.path.exists(full):
+            return None
+        s = snap.get(rel)
+        st = os.stat(full)
+        if s and s["size"] == st.st_size and s["mtime"] == st.st_mtime_ns:
+            return s["sha256"]
+        return sha256_file(full)
+
+    to_get, to_delete, at_risk = [], [], []
+    for rel in sorted(set(new) | set(old)):
+        cur = disk_sha(rel)
+        if rel in new and cur == new[rel]["sha256"]:
+            continue
+        if rel in new:
+            to_get.append((rel, new[rel]))
+        elif cur is not None:
+            to_delete.append(rel)
+        else:
+            continue
+        if cur is not None and (rel not in snap or snap[rel]["sha256"] != cur):
+            at_risk.append(rel)  # local bytes that no version on the server has
+    backup = None
+    if at_risk:
+        backup = os.path.join(root, STATE_DIR, "backup", time.strftime("%Y%m%d-%H%M%S"))
+        for rel in at_risk:
+            dst = os.path.join(backup, *rel.split("/"))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(os.path.join(root, *rel.split("/")), dst)
+        log(f"backed up {len(at_risk)} local files to {backup}")
+
+    have = {}  # reuse identical bytes already on disk instead of downloading
+    for rel, s in snap.items():
+        have.setdefault(s["sha256"], rel)
+    total = sum(f["size"] for _, f in to_get)
+    for i, (rel, f) in enumerate(to_get, 1):
+        dest = os.path.join(root, *rel.split("/"))
+        src = have.get(f["sha256"])
+        srcp = os.path.join(root, *src.split("/")) if src else None
+        if srcp and srcp != dest and os.path.exists(srcp) and sha256_file(srcp) == f["sha256"]:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copy2(srcp, dest)
+            continue
+        log(f"download {i}/{len(to_get)} {rel} ({f['size'] / 1e6:.1f} MB)")
+        download(cli, f["sha256"], f["size"], dest)
+    for rel in to_delete:
+        os.remove(os.path.join(root, *rel.split("/")))
+
+    state.update(base=man["n"], files=new, rpp=rpp)
+    state["snapshot"] = local_snapshot(root, new)
+    write_state(root, state)
+    out(a, {"n": man["n"], "by": man["by"]["name"], "message": man.get("message", ""), "downloaded": len(to_get),
+            "bytes": total, "deleted": to_delete, "backup": backup, "rpp": os.path.join(root, rpp), "meta": man.get("meta", {})},
+        f"now at v{man['n']} ({man['by']['name']}: {man.get('message', '')}); downloaded {len(to_get)} files "
+        f"({total / 1e6:.1f} MB)" + (f"; your previous files are in {backup}" if backup else ""))
+    return 0
+
+
+def cmd_clone(a):
+    cli = Client(load_config())
+    man = ok(cli.req("GET", cli.song_path(a.song) + "/versions/head"))
+    root = os.path.abspath(os.path.expanduser(a.dir))
+    if os.path.exists(root) and os.listdir(root):
+        raise SyncError(f"{root} isn't empty")
+    os.makedirs(root, exist_ok=True)
+    rpp = (man.get("meta") or {}).get("rpp")
+    if not rpp:
+        raise SyncError("that version has no project file")
+    write_state(root, {"rpp": rpp, "song": a.song, "base": 0, "files": {}, "snapshot": {}})
+    a.project, a.version = root, None
+    return cmd_pull(a)
+
+
+def parser():
+    ap = argparse.ArgumentParser(prog="hibiki sync", description="share a REAPER project with your band")
+    ap.add_argument("--json", action="store_true", help="machine-readable output (for the panel)")
+    ap.add_argument("-v", "--verbose", action="store_true", help="progress on stderr even with --json")
+    sub = ap.add_subparsers(dest="cmd")
+    j = sub.add_parser("join", help="join a room with an invite link (once per computer)")
+    j.add_argument("invite")
+    j.add_argument("--name", required=True)
+    j.set_defaults(fn=cmd_join)
+    s = sub.add_parser("songs", help="list the room's songs")
+    s.set_defaults(fn=cmd_songs)
+    b = sub.add_parser("bind", help="tie a project (.RPP) to a song name")
+    b.add_argument("project")
+    b.add_argument("--song", required=True)
+    b.set_defaults(fn=cmd_bind)
+    cl = sub.add_parser("clone", help="download a song into a new empty folder")
+    cl.add_argument("song")
+    cl.add_argument("dir")
+    cl.set_defaults(fn=cmd_clone)
+    st = sub.add_parser("status", help="versions, lock, local changes")
+    st.add_argument("project")
+    st.set_defaults(fn=cmd_status)
+    lk = sub.add_parser("lock", help="take the song's lock before editing (--release to give it back)")
+    lk.add_argument("project")
+    lk.add_argument("--release", action="store_true")
+    lk.add_argument("--force", action="store_true", help="take or release it even if someone else holds it")
+    lk.add_argument("--note")
+    lk.set_defaults(fn=cmd_lock)
+    c = sub.add_parser("commit", help="upload the saved project as the next version")
+    c.add_argument("project")
+    c.add_argument("-m", "--message", default="")
+    c.add_argument("--keep-lock", action="store_true")
+    c.add_argument("--allow-empty", action="store_true")
+    c.add_argument("--meta", help=argparse.SUPPRESS)  # JSON merged into the version's meta (panel: frozen tracks)
+    c.set_defaults(fn=cmd_commit)
+    p = sub.add_parser("pull", help="get the latest version (your changed files are backed up first)")
+    p.add_argument("project")
+    p.add_argument("--version", type=int)
+    p.set_defaults(fn=cmd_pull)
+    return ap
+
+
+def main(argv: list) -> int:
+    ap = parser()
+    a = ap.parse_args(argv)
+    if not getattr(a, "fn", None):
+        ap.print_help()
+        return 2
+    try:
+        return a.fn(a)
+    except SyncError as e:
+        if a.json:
+            print(json.dumps({"error": str(e)}, ensure_ascii=False))
+        else:
+            print(f"hibiki sync: {e}", file=sys.stderr)
+        return 1
