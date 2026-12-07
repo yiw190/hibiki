@@ -26,3 +26,16 @@ python3 admin.py stats --minutes 60      # per sender→receiver: rtt, loss, con
 ```
 
 API (bearer `ADMIN_KEY`): `POST /api/admin/rooms/<room>/invites`, `GET …/invites|members|online|chat|stats?since=`, `DELETE …/invites/<code>|members/<id>|stats`.
+
+## Sync (band project versions)
+
+The room's members also share REAPER projects (`hibiki sync`, the panel's Sync chip). Files live in the R2 bucket
+`hibiki-sync` (binding `SYNC`) under `<room>/blobs/<sha256>`, one copy per room; the Room DO keeps the version list and
+the lock, so a commit only lands as `base + 1` (two people committing from v13: one gets v14, the other is told to pull).
+
+- `PUT /api/rooms/<room>/sync/blobs/<sha256>` (≤ 95 MB; R2 checks the hash), multipart above that:
+  `POST …/blobs/<sha>/mpu` → `PUT …/mpu/<uploadId>/<part>` → `POST …/mpu/<uploadId>/complete`. `GET` supports `Range`.
+- `POST …/sync/blobs/missing {hashes}`, `GET …/sync/songs`, `GET …/sync/songs/<song>`, `GET …/versions/<n|head>`,
+  `POST|DELETE …/lock {force}`, `POST …/versions {base, message, files, meta, release}`.
+- Tests: `python3 scripts/sync_e2e.py http://127.0.0.1:8799 devkey` against `wrangler dev` (two members, 70 MB
+  multipart, stale-base rejection, backup on pull, resumed download).

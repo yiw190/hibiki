@@ -3066,7 +3066,8 @@ do
     f:close()
     local ok, mod = pcall(dofile, path)
     if ok and type(mod) == 'function' then
-      ok, mod = pcall(mod, { ImGui = ImGui, ctx = ctx, C = C, decode = decode, q = q, cli = REC.cli, chip = chip,
+      ok, mod = pcall(mod, { ImGui = ImGui, ctx = ctx, C = C, decode = decode, q = q, cli = REC.cli, chip = chip, here = dir,
+        DIR = DIR,
         primary = primary, wrapped = wrapped, show_tip = show_tip, truncate = truncate })
     end
     if ok and type(mod) == 'table' then bandsync = mod

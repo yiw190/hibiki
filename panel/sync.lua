@@ -68,31 +68,60 @@ end
 local function mine(st) return st and st.lock and st.lock.memberId == st.me end
 local function behind(st) return st and st.bound and (st.head or 0) > (st.base or 0) end
 
--- set by the freeze step once it exists: returns (list of frozen track pointers or nil, error)
-SY.freeze = nil
-SY.unfreeze = nil
+-- panel/freeze.lua: freeze what other members can't play before a commit, thaw it after a pull
+local FZ
+do
+  local ok, mod = pcall(dofile, (P.here or '') .. 'freeze.lua')
+  if ok and type(mod) == 'table' then FZ = mod end
+end
+M.FZ = FZ
+
+local function baseline(path)
+  P.cli('sync', 'sync --json baseline ' .. P.q(path), function() end)
+end
+
+local function names(list)
+  local out = {}
+  for _, x in ipairs(list or {}) do out[#out + 1] = tostring(x.name or x) end
+  return table.concat(out, ', ')
+end
 
 local function commit()
   local path = project()
   if not path or path ~= SY.proj then SY.err = 'switch back to the synced project'; return end
   reaper.Main_SaveProject(0, false)
-  local frozen, meta
-  if SY.freeze then
-    local ok, a, b = pcall(SY.freeze)
+  local restore, meta = nil, { frozen = {}, stale = {} }
+  if FZ then
+    reaper.PreventUIRefresh(1)
+    local ok, a, b = pcall(FZ.prepare_commit)
+    reaper.PreventUIRefresh(-1)
     if not ok then SY.err = 'freeze: ' .. tostring(a); return end
-    frozen, meta = a, b
-    reaper.Main_SaveProject(0, false)
+    restore, meta = a, b
+    if #meta.frozen > 0 then reaper.Main_SaveProject(0, false) end
   end
   local args = 'commit ' .. P.q(path) .. ' -m ' .. P.q(clean(SY.msg))
-  if meta then args = args .. ' --meta ' .. P.q(meta) end
+  local mf = (P.DIR or '') .. 'sync_meta.json'
+  local f = FZ and io.open(mf, 'wb')
+  if f then
+    f:write(FZ.json(meta))
+    f:close()
+    args = args .. ' --meta-file ' .. P.q(mf)
+  end
   run('commit', args, function(r)
-    if frozen and SY.unfreeze then
-      pcall(SY.unfreeze, frozen)
+    if restore and #meta.frozen > 0 then
+      reaper.PreventUIRefresh(1)
+      pcall(restore)
+      reaper.PreventUIRefresh(-1)
       reaper.Main_SaveProject(0, false)
+      if not r.error then baseline(path) end
     end
     if not r.error then
       SY.msg = ''
-      SY.note = 'Committed v' .. tostring(r.n)
+      SY.note = 'Committed v' .. tostring(r.n) .. (#meta.frozen > 0 and (' · ' .. #meta.frozen .. ' tracks frozen for others') or '')
+      if #meta.stale > 0 then
+        SY.err = 'Not rendered (you lack the plugin): ' .. names(meta.stale) .. '. Members without it hear silence there '
+          .. 'until someone who has it commits.'
+      end
     end
     refresh()
   end)
@@ -106,7 +135,17 @@ local function pull()
     if r.error then refresh(); return end
     if project() == path and type(r.rpp) == 'string' then
       reaper.Main_openProject('noprompt:' .. r.rpp)
-      if SY.unfreeze_pulled then pcall(SY.unfreeze_pulled) end
+      local frozen = type(r.meta) == 'table' and type(r.meta.frozen) == 'table' and r.meta.frozen or {}
+      if FZ and #frozen > 0 then
+        reaper.PreventUIRefresh(1)
+        local ok, thawed, kept = pcall(FZ.after_pull, frozen)
+        reaper.PreventUIRefresh(-1)
+        if ok and thawed > 0 then
+          reaper.Main_SaveProject(0, false)
+          baseline(r.rpp)
+        end
+        if ok and #kept > 0 then SY.err = 'Kept frozen (plugin not installed here): ' .. table.concat(kept, ', ') end
+      end
     else
       SY.err = 'pulled, but another project is active: reopen ' .. path
     end
@@ -217,6 +256,18 @@ function M.popup()
     if not behind(st) then
       ImGui.SameLine(ctx, 0, 6)
       if P.chip('syncpull', 'Pull', C.muted, false, off) then pull() end
+    end
+    if FZ and ImGui.CollapsingHeader(ctx, 'Plugins everyone has') then
+      local list = FZ.project_plugins()
+      if #list == 0 then line('Only stock plugins in this project', C.muted) end
+      local changed = false
+      local set = FZ.shared_list(0)
+      for _, x in ipairs(list) do
+        local _, on = ImGui.Checkbox(ctx, x.name .. (x.have and '' or '  (not installed here)') .. '##syncsh' .. x.name, x.shared)
+        if on ~= nil and on ~= x.shared then set[x.name] = on or nil; changed = true end
+      end
+      if changed then FZ.set_shared(0, set) end
+      ImGui.TextDisabled(ctx, 'Unticked: their tracks are committed frozen')
     end
     if type(st.versions) == 'table' and #st.versions > 0 then
       ImGui.Separator(ctx)

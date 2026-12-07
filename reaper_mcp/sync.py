@@ -464,6 +464,9 @@ def cmd_commit(a):
     meta = {"rpp": state["rpp"], "platform": sys.platform}
     if a.meta:
         meta.update(json.loads(a.meta))
+    if a.meta_file:
+        with open(a.meta_file, encoding="utf-8") as fh:
+            meta.update(json.load(fh))
     r = ok(cli.req("POST", cli.song_path(song) + "/versions",
                    body={"base": base, "message": a.message or "", "files": manifest, "meta": meta, "release": not a.keep_lock}))
     state.update(base=r["n"], files=manifest, snapshot=local_snapshot(root, files))
@@ -561,6 +564,20 @@ def cmd_clone(a):
     return cmd_pull(a)
 
 
+def cmd_baseline(a):
+    """The panel restored live tracks (or thawed frozen ones) right after a commit/pull: the .RPP on disk now
+    stands for the synced version, so it mustn't count as a local change."""
+    root, state = find_project(a.project)
+    need_bound(state)
+    rpp = state["rpp"]
+    full = os.path.join(root, *rpp.split("/"))
+    st = os.stat(full)
+    state.setdefault("snapshot", {})[rpp] = {"sha256": sha256_file(full), "size": st.st_size, "mtime": st.st_mtime_ns}
+    write_state(root, state)
+    out(a, {"ok": True}, "the saved project counts as v%d" % state.get("base", 0))
+    return 0
+
+
 def parser():
     ap = argparse.ArgumentParser(prog="hibiki sync", description="share a REAPER project with your band")
     ap.add_argument("--json", action="store_true", help="machine-readable output (for the panel)")
@@ -595,7 +612,11 @@ def parser():
     c.add_argument("--keep-lock", action="store_true")
     c.add_argument("--allow-empty", action="store_true")
     c.add_argument("--meta", help=argparse.SUPPRESS)  # JSON merged into the version's meta (panel: frozen tracks)
+    c.add_argument("--meta-file", help=argparse.SUPPRESS)
     c.set_defaults(fn=cmd_commit)
+    bl = sub.add_parser("baseline", help=argparse.SUPPRESS)
+    bl.add_argument("project")
+    bl.set_defaults(fn=cmd_baseline)
     p = sub.add_parser("pull", help="get the latest version (your changed files are backed up first)")
     p.add_argument("project")
     p.add_argument("--version", type=int)

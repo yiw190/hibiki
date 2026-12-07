@@ -73,7 +73,7 @@ do
   if gid ~= 0 and reaper.GetToggleCommandState(gid) ~= 1 then reaper.Main_OnCommand(gid, 0) end
 end""",)
 LEGACY_PANEL_DIRS = ("GamutChat",)
-PANEL_FILES = ("Hibiki.lua", "context.lua", "markdown.lua", "studio.lua", "sync.lua")  # Scripts/Hibiki/: the panel loads its parts next to itself
+PANEL_FILES = ("Hibiki.lua", "context.lua", "markdown.lua", "studio.lua", "sync.lua", "freeze.lua")  # Scripts/Hibiki/: the panel loads its parts next to itself
 METER_JSFX = "Hibiki_Meter.jsfx"  # Effects/Hibiki/: the panel puts it on the master's monitoring FX
 
 # exact versions; bump deliberately. Only minimax runs install scripts: better-sqlite3 fetches its native
@@ -866,7 +866,7 @@ def agents_add(p: Paths, slugs: list, restart: bool = True) -> None:
 # ---------- dev mode: `hibiki use dev|release` ----------
 
 CHECKOUT_FILES = ("reaper_mcp/cli.py", "reaper_mcp/bridge.lua", "reaper_mcp/ears.py", "panel/Hibiki.lua", "panel/context.lua",
-                  "panel/markdown.lua", "panel/studio.lua", "panel/sync.lua", "reaper_mcp/sync.py",
+                  "panel/markdown.lua", "panel/studio.lua", "panel/sync.lua", "panel/freeze.lua", "reaper_mcp/sync.py",
                   "panel/Hibiki_Meter.jsfx", "gateway/agent_gateway.py")
 
 
