@@ -133,7 +133,9 @@ local function pull()
   reaper.Main_SaveProject(0, false)
   run('pull', 'pull ' .. P.q(path), function(r)
     if r.error then refresh(); return end
-    if project() == path and type(r.rpp) == 'string' then
+    if type(r.rpp) ~= 'string' or not exists(r.rpp) then
+      SY.err = 'pulled, but the project file is missing: ' .. tostring(r.rpp) -- opening it would block REAPER on a dialog
+    elseif project() == path then
       reaper.Main_openProject('noprompt:' .. r.rpp)
       local frozen = type(r.meta) == 'table' and type(r.meta.frozen) == 'table' and r.meta.frozen or {}
       if FZ and #frozen > 0 then

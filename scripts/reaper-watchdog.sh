@@ -63,6 +63,10 @@ fi
 [ $((now - $(cat "$ST/launched_at" 2>/dev/null || echo 0))) -lt "$STARTUP_GRACE" ] && exit 0
 
 age=$((now - $(mtime "$IPC/heartbeat")))
+# a REAPER started by hand (not by launch()) gets the same grace: the heartbeat is only as stale as the process is old
+pid=$(pgrep -a -f "$PROC" | head -1)
+up=$(ps -o etime= -p "$pid" 2>/dev/null | awk -F'[-:]' '{s=0; for (i = 1; i <= NF; i++) s = s * (i == NF - 2 ? 24 : 60) + $i; print s}')
+[ -n "$up" ] && [ "$up" -lt "$STARTUP_GRACE" ] && exit 0
 limit=$STALE_KILL
 [ -f "$IPC/busy" ] && limit=$BUSY_KILL
 if [ "$age" -lt "$limit" ]; then

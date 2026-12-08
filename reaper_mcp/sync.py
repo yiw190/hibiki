@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 
 PART = 32 * 1024 * 1024  # upload part / single PUT ceiling (server allows 95 MB; smaller = cheaper retries)
-CONFIG = os.path.join(os.path.expanduser("~"), ".config", "reaper-mcp", "sync.json")
+CONFIG = os.environ.get("HIBIKI_SYNC_CONFIG") or os.path.join(os.path.expanduser("~"), ".config", "reaper-mcp", "sync.json")
 STATE_DIR = ".hibiki"
 STATE = os.path.join(STATE_DIR, "sync.json")
 UA = "hibiki-sync"
