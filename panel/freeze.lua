@@ -291,7 +291,7 @@ end
 function F.after_pull(frozen_guids)
   local want = {}
   for _, g in ipairs(frozen_guids or {}) do want[g] = true end
-  local thaw, keep = {}, {}
+  local thaw, frozen_chunk, keep = {}, {}, {}
   for i = 0, reaper.CountTracks(0) - 1 do
     local tr = reaper.GetTrack(0, i)
     if want[guid(tr)] then
@@ -299,7 +299,12 @@ function F.after_pull(frozen_guids)
       if is_frozen(chunk) then
         local all = true
         for _, p in ipairs(F.plugins(chunk)) do if not F.have(p) then all = false end end
-        if all then thaw[#thaw + 1] = tr else keep[#keep + 1] = track_name(tr) end
+        if all then
+          thaw[#thaw + 1] = tr
+          frozen_chunk[tr] = chunk
+        else
+          keep[#keep + 1] = track_name(tr)
+        end
       end
     end
   end
@@ -307,6 +312,8 @@ function F.after_pull(frozen_guids)
     local restore_sel = only_selected(thaw)
     reaper.Main_OnCommand(UNFREEZE, 0)
     restore_sel()
+    -- the pulled audio belongs to exactly this live state: an unchanged track reuses it at the next commit
+    for _, tr in ipairs(thaw) do cache_put(guid(tr), F.fingerprint(tr), frozen_chunk[tr]) end
   end
   return #thaw, keep
 end
