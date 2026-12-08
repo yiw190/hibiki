@@ -1517,6 +1517,7 @@ def sync_panel(tmp_proj=True):
     proj_dir = p.tmp / "Band Song"
     proj_dir.mkdir()
     proj = str(proj_dir / "Song.RPP")
+    Path(proj).write_text("<REAPER_PROJECT\n>\n")
     p.lua.globals().PROJ_PATH = proj
     p.lua.execute(r"""
       reaper.EnumProjects = function() return 0, PROJ_PATH end
@@ -1573,6 +1574,16 @@ def test_sync_chip_and_pull():
     opened = p.lua_list(p.lua.globals().OPENED)
     check("sync: the pulled project is reopened without a save prompt", opened == ["noprompt:" + proj], opened)
     check("sync: then the status is checked again", "status" in sync_cmds(p)[-1])
+    Path(proj).unlink()
+    sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Band Song", "base": 3, "head": 4,
+                                      "lock": None, "changed": [], "versions": [], "me": "m1", "rpp": proj})
+    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Pull v4' end")
+    bs.popup()
+    p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
+    sync_answer(p, sync_cmds(p)[-1], {"n": 4, "by": "Bob", "message": "", "downloaded": 0, "bytes": 0,
+                                      "deleted": [], "backup": None, "rpp": proj, "meta": {}})
+    check("sync: a pulled project file that isn't on disk is not opened (REAPER's error dialog would block)",
+          len(p.lua_list(p.lua.globals().OPENED)) == 1 and "missing" in (bs.SY.err or ""), bs.SY.err)
 
 
 def test_sync_error_shown():

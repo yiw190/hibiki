@@ -35,7 +35,8 @@ local function age(ms)
 end
 
 local function run(what, args, cb)
-  SY.busy, SY.busy_at, SY.err = what, now(), nil
+  SY.busy, SY.busy_at = what, now()
+  if what ~= 'status' then SY.err = nil end -- a refresh after a failed pull/commit keeps its message
   P.cli('sync', 'sync --json ' .. args, function(code, out)
     if SY.busy ~= what then return end -- timed out (M.tick) or superseded
     SY.busy = nil
