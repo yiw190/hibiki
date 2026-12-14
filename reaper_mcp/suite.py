@@ -832,10 +832,10 @@ def agents_add(p: Paths, slugs: list, restart: bool = True) -> None:
     cfg = load_json(p.gw_cfg) or {"acp": [], "mcpServers": [dict(name="reaper", **stdio_entry())]}
     for slug in slugs:
         a = ACP_AGENTS[slug]
-        # Windows: --prefix pins the global shims to the node folder (npm's default there is %APPDATA%/npm)
-        cmd = [str(bin_dir / ("npm.cmd" if WINDOWS else "npm")), "install", "-g", "--no-fund", "--no-audit"]
-        if WINDOWS:
-            cmd.append("--prefix=" + str(p.node))
+        # --prefix pins the global shims to our node folder, where the gateway entry points: npm's default on Windows
+        # is %APPDATA%/npm, and a user's ~/.npmrc `prefix=` would send them elsewhere on any OS
+        cmd = [str(bin_dir / ("npm.cmd" if WINDOWS else "npm")), "install", "-g", "--no-fund", "--no-audit",
+               "--prefix=" + str(p.node)]
         if a.get("allow_scripts"):
             cmd.append("--allow-scripts=" + a["allow_scripts"])
         else:
