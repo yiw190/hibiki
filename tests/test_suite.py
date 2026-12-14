@@ -276,7 +276,7 @@ def main():
     finally:
         suite.subprocess.run, suite.ensure_node, suite.write_json = real_run, real_node, real_write
     check("ACP agents: npm installs the pinned spec, scripts off unless the package needs them",
-          len(calls) == 2 and calls[0][-1] == "@agentclientprotocol/codex-acp@2.2.2" and "--ignore-scripts" in calls[0]
+          len(calls) == 2 and calls[0][-1] == "@agentclientprotocol/codex-acp@2.14.1" and "--ignore-scripts" in calls[0]
           and calls[1][-1].startswith("@minimax-ai/code@") and "--ignore-scripts" not in calls[1], str(calls))
 
     check_rules(check)

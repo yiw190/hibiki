@@ -80,7 +80,7 @@ METER_JSFX = "Hibiki_Meter.jsfx"  # Effects/Hibiki/: the panel puts it on the ma
 # binding and @vscode/ripgrep fetches rg. kimi's postinstall only renames a legacy shim and node-pty ships
 # darwin/win32 prebuilds; grok's launcher unpacks its binary on first run.
 ACP_AGENTS = {
-    "codex": {"package": "@agentclientprotocol/codex-acp", "version": "2.2.2", "bin": "codex-acp", "args": [],
+    "codex": {"package": "@agentclientprotocol/codex-acp", "version": "2.14.1", "bin": "codex-acp", "args": [],
               "name": "Codex", "description": "OpenAI Codex CLI over ACP"},
     "claude": {"package": "@agentclientprotocol/claude-agent-acp", "version": "0.94.0", "bin": "claude-agent-acp", "args": [],
                "name": "Claude Code", "description": "Claude Code (Claude Agent SDK) over ACP; uses the local claude login",

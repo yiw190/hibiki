@@ -1839,14 +1839,29 @@ local function opt_items(o) -- ACP options may be grouped: {group, name, options
 end
 
 -- "Opus 5.5 · medium": what the next message runs with (explicit pick, else the agent's current value)
-local function model_label()
-  local model, effort
+-- the agent's select options by role; extra = the rest (Codex: Collaboration mode, Fast mode), shown under their own names
+local function cfg_roles()
+  local model, effort, mode, cfgx, extra = nil, nil, nil, nil, {}
   for _, o in ipairs(S.cfg_opts) do
     if type(o) == 'table' and o.type == 'select' then
       if o.category == 'model' and not model then model = o
-      elseif (o.category == 'thought_level' or o.category == 'model_config') and not effort then effort = o end
+      elseif o.category == 'thought_level' and not effort then effort = o
+      elseif o.category == 'mode' and not mode then mode = o
+      else
+        if o.category == 'model_config' and not cfgx then cfgx = o end
+        extra[#extra + 1] = o
+      end
     end
   end
+  if not effort and cfgx then -- no thought_level: the first model_config option stands in as Effort
+    effort = cfgx
+    for i, o in ipairs(extra) do if o == cfgx then table.remove(extra, i) break end end
+  end
+  return model, effort, mode, extra
+end
+
+local function model_label()
+  local model, effort = cfg_roles()
   local parts = {}
   for _, o in ipairs({ model or false, effort or false }) do
     if o then
@@ -1978,14 +1993,7 @@ local function cfg_window()
   end
   S.cfgwin_was = S.cfgwin
   if not S.cfgwin then return end
-  local model, effort, mode
-  for _, o in ipairs(S.cfg_opts) do
-    if type(o) == 'table' and o.type == 'select' then
-      if o.category == 'model' and not model then model = o
-      elseif (o.category == 'thought_level' or o.category == 'model_config') and not effort then effort = o
-      elseif o.category == 'mode' and not mode then mode = o end
-    end
-  end
+  local model, effort, mode, more = cfg_roles()
   local function cur_of(o) local id = sval(o.id) or o.category; return id, S.cfg_sel[id] or sval(o.currentValue) or '' end
   local function pick(id, value) S.cfg_sel[id] = value; cfg_save() end
   local agent
@@ -2063,12 +2071,12 @@ local function cfg_window()
       ImGui.SetCursorScreenPos(ctx, x, y + S.boxh[key] + 6)
       ImGui.Dummy(ctx, w, 0)
     end
-    local function label(t, x0)
+    local function label(t, x0, lw)
       ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
       ImGui.AlignTextToFramePadding(ctx)
       ImGui.Text(ctx, t)
       ImGui.SameLine(ctx, 0, 0)
-      ImGui.SetCursorScreenPos(ctx, x0 + LW, select(2, ImGui.GetCursorScreenPos(ctx)))
+      ImGui.SetCursorScreenPos(ctx, x0 + (lw or LW), select(2, ImGui.GetCursorScreenPos(ctx)))
     end
     local function light_btn(id, text, w, on, off)
       local clicked = ImGui.InvisibleButton(ctx, '##lb_' .. id, w, fh)
@@ -2258,7 +2266,9 @@ local function cfg_window()
           show_tip(resume and ('Opens this chat in Terminal:\n' .. resume)
             or (S.sid == '' and 'No chat yet' or (cur.name .. ': no CLI on this Mac')))
         end
-        local function row(lbl, draw) label(lbl, x0); draw(w - LW) end
+        local lw = LW -- widen the label column for long option names ("Collaboration mode:")
+        for _, o in ipairs(more) do lw = math.max(lw, ImGui.CalcTextSize(ctx, (sval(o.name) or sval(o.id) or '') .. ':') + 8) end
+        local function row(lbl, draw) label(lbl, x0, lw); draw(w - lw) end
         if not cur.acp then
           row('Agent:', function(cw)
             ImGui.SetNextItemWidth(ctx, cw)
@@ -2299,13 +2309,16 @@ local function cfg_window()
             end
           end)
         end
-        if not (model or effort or mode) then
+        if not (model or effort or mode or more[1]) then
           ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
           ImGui.TextDisabled(ctx, 'loading options…')
         end
         if model then row('Model:', function(cw) combo(model, 'model', cw) end) end
         if effort then row('Effort:', function(cw) combo(effort, 'effort', cw) end) end
         if mode then row('Mode:', function(cw) combo(mode, 'mode', cw) end) end
+        for i, o in ipairs(more) do
+          row((sval(o.name) or sval(o.id) or o.category or '') .. ':', function(cw) combo(o, 'x' .. i, cw) end)
+        end
       end)
     end
     if studio then
@@ -3324,6 +3337,7 @@ if HIBIKI_TEST then -- panel/test_panel.py drives the panel from here, without a
     greq_card = greq_card, decode = decode, jstr = jstr, context = CX.context, sel_tick = CX.sel_tick, SEL = CX.SEL,
     ONB = ONB, REC = REC, UPD = UPD, DIR = DIR, q = q, F = F, layout_md = MD.layout_md, md_layout = MD.md_layout,
     draw_log = draw_log, truncate = truncate, frame = frame, refresh_messages = refresh_messages,
-    demo_tick = demo_tick, studio = studio, bandsync = bandsync, card_list = card_list, ATT = ATT }
+    demo_tick = demo_tick, studio = studio, bandsync = bandsync, card_list = card_list, ATT = ATT,
+    model_label = model_label }
 end
 reaper.defer(safe_frame)
