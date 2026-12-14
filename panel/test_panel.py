@@ -1116,18 +1116,18 @@ def _settings(p, click=None):
     return texts
 
 
-CODEX_CONFIG = [  # codex-acp 2.14.1 session/new, in its order
+CODEX_CONFIG = [  # codex-acp 2.14.1 session/new on the Mac (2026-12-13), in its order
+    {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "gpt-6.3-astra",
+     "options": [{"value": "gpt-6.3-astra", "name": "6.3 Astra"}]},
+    {"id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "type": "select",
+     "currentValue": "medium", "options": [{"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]},
+    {"id": "fast-mode", "name": "Fast mode", "category": "speed", "type": "select", "currentValue": "off",
+     "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}]},
     {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "agent",
      "options": [{"value": "read-only", "name": "Read-only"}, {"value": "workspace-write", "name": "Workspace access"},
                  {"value": "agent", "name": "Auto review"}, {"value": "agent-full-access", "name": "Full access"}]},
     {"id": "collaboration_mode", "name": "Collaboration mode", "category": "collaboration_mode", "type": "select",
      "currentValue": "default", "options": [{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}]},
-    {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "gpt-5.5",
-     "options": [{"value": "gpt-5.5", "name": "GPT-5.5"}]},
-    {"id": "reasoning_effort", "name": "Reasoning effort", "category": "thought_level", "type": "select",
-     "currentValue": "high", "options": [{"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]},
-    {"id": "fast-mode", "name": "Fast mode", "category": "model_config", "type": "select", "currentValue": "off",
-     "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}]},
 ]
 
 
@@ -1146,22 +1146,24 @@ def test_settings_show_every_agent_option():
     check("settings: Model / Effort / Mode, then Collaboration mode and Fast mode under their own names",
           all(t in texts for t in ("Model:", "Effort:", "Mode:", "Collaboration mode:", "Fast mode:")), texts)
     check("settings: Effort is the thought_level option, not Fast mode",
-          combos.get("##cfg_effort") == "High" and combos.get("##cfg_mode") == "Auto review"
-          and combos.get("##cfg_x1") == "Default" and combos.get("##cfg_x2") == "Off", combos)
-    check("header: model label is model + reasoning effort", p.m.model_label() == "GPT-5.5 · High", p.m.model_label())
-    p.lua.execute("RET.BeginCombo = function(_, id) return id == '##cfg_x1' end; "
-                  "RET.Selectable = function(_, label) return label == 'Plan##x1plan' end")
+          combos.get("##cfg_effort") == "Medium" and combos.get("##cfg_mode") == "Auto review"
+          and combos.get("##cfg_x1") == "Off" and combos.get("##cfg_x2") == "Default", combos)
+    check("header: model label is model + reasoning effort", p.m.model_label() == "6.3 Astra · Medium", p.m.model_label())
+    p.lua.execute("RET.BeginCombo = function(_, id) return id == '##cfg_x2' end; "
+                  "RET.Selectable = function(_, label) return label == 'Plan##x2plan' end")
     try:
         _settings(p)
     finally:
         p.lua.execute("RET.BeginCombo, RET.Selectable = nil, nil")
     check("settings: picking Plan stores collaboration_mode=plan for the next message",
           p.S.cfg_sel["collaboration_mode"] == "plan", dict(p.S.cfg_sel))
+    older = [dict(o, category="model_config") if o["id"] == "fast-mode" else o  # codex-acp 2.2.2 shape
+             for o in CODEX_CONFIG if o["id"] != "reasoning_effort"]
     p.S.cfg_opts = p.lua.table_from([p.lua.table_from(dict(o, options=p.lua.table_from(
-        [p.lua.table_from(x) for x in o["options"]]))) for o in CODEX_CONFIG if o["id"] != "reasoning_effort"])
+        [p.lua.table_from(x) for x in o["options"]]))) for o in older])
     texts = _settings(p)
-    check("settings: with no thought_level option, the model_config option stands in as Effort",
-          "Effort:" in texts and "Fast mode:" not in texts, texts)
+    check("settings: with no thought_level option, a model_config option stands in as Effort",
+          "Effort:" in texts and "Fast mode:" not in texts and "Collaboration mode:" in texts, texts)
 
 
 UPDATE_OK = {"current": "0.5.1-dev.4", "latest": "0.5.1-dev.4", "tag": "v0.5.1-dev.4", "url": "https://x",
