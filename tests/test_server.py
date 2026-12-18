@@ -163,6 +163,20 @@ def check_tool_params():
     assert c["func"] == "delete_items" and c["args"] == [0, [3]], c
     c = _build("item", {"action": "duplicate", "track_index": 0, "item_index": 3, "position_beats": 32})
     assert c["func"] == "duplicate_item" and c["args"] == [0, 3, {"position_beats": 32}], c
+    c = _build("item", {"action": "import", "path": "/h/a.wav", "as_new_track": True, "position_beats": 90.0108})
+    assert c["func"] == "import_media" and c["args"][1]["start_beats"] == 90.0108, c
+    c = _build("item", {"action": "import", "path": "/h/a.wav", "track_index": 1, "start_beats": 16})
+    assert c["args"][1] == {"track_index": 1, "start_beats": 16, "as_new_track": False}, c
+    c = _build("item", {"action": "import", "path": "/h/a.wav", "track_index": 1, "position_beats": 8,
+                        "start_beats": 8})
+    assert c["args"][1]["start_beats"] == 8, c
+    try:
+        _build("item", {"action": "import", "path": "/h/a.wav", "track_index": 1, "position_beats": 8,
+                        "start_beats": 16})
+    except ValueError as e:
+        assert "position_beats" in str(e), e
+    else:
+        return False
     c = _build("transport", {"action": "goto", "marker": "Chorus"})
     assert c["args"] == ["goto", {"marker": "Chorus"}], c
     c = _build("transport", {"action": "play"})

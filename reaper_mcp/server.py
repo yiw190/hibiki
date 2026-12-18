@@ -269,6 +269,13 @@ def _props(a, keys):
     return {k: a[k] for k in keys if k in a}
 
 
+def _import_position(a):
+    pos, start = a.get("position_beats"), a.get("start_beats")
+    if pos is not None and start is not None and pos != start:
+        raise ValueError("import: position_beats and start_beats differ; pass one")
+    return pos if pos is not None else start
+
+
 SEND_PROPS = ("volume_db", "pan", "mute", "mode", "src_channel", "dst_channel")
 
 NOTE = {
@@ -472,7 +479,8 @@ tool(
     "track; returns the new indices), active_take. list shows take name, source file and take count. "
     "split cuts at at_beats (inside the item) and returns the pieces' item_indices. delete takes item_index or "
     "item_indices. duplicate copies the item (unpooled) to position_beats (default: right after it), optionally "
-    "on dest_track_index. import uses a path already on the REAPER host; as_new_track=true makes new tracks. "
+    "on dest_track_index. import uses a path already on the REAPER host, places it at position_beats "
+    "(alias start_beats; default: the edit cursor); as_new_track=true makes new tracks. "
     "Item indices follow position, so re-list after edits that move items.",
     obj({
         "action": {"type": "string", "enum": ["list", "update", "import", "split", "delete", "duplicate"]},
@@ -506,7 +514,7 @@ tool(
                                                        _props(a, ("position_beats", "dest_track_index")) or None]),
         "import": lambda: b.call("import_media", [a.get("path"), {
             "track_index": a.get("track_index"),
-            "start_beats": a.get("start_beats"),
+            "start_beats": _import_position(a),
             "as_new_track": a.get("as_new_track", False),
         }]),
     }[a["action"]](),
