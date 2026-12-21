@@ -112,7 +112,6 @@ POST   accounts                    {"username", "name"?, "password"?}  → {"id"
 POST   accounts/<username>/password {"password"?}                       → {"username", "password", "server"}  (signs out every device)
 DELETE accounts/<username>                                              removes the account (its versions stay)
 GET    members                     GET songs
-DELETE /api/admin/rooms/<band>?confirm=<band>                           deletes a whole band (test bands)
 ```
 
 A password left out is generated and returned once. The web admin panel at `https://<server>/admin/` does the same
@@ -128,8 +127,8 @@ A password left out is generated and returned once. The web admin panel at `http
 4. Open `https://<your server>/admin/`, sign in with the band name and the admin key, create the members' accounts and
    send each one their band address, username and password.
 
-Test it with `python3 live/scripts/sync_e2e.py <server> <admin key> <throwaway band>` (or against a local
-`wrangler dev`), then delete the throwaway band.
+Test it with `python3 live/scripts/sync_e2e.py http://127.0.0.1:8799 devkey` against a local
+`wrangler dev --local --var ADMIN_KEY:devkey`.
 
 ### Experimental: the live listening room
 
