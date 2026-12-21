@@ -189,10 +189,10 @@ local function open_song(song)
     for i = 0, 99 do
       local pr, path = reaper.EnumProjects(i, '')
       if not pr then break end
-      if path == r.rpp then reaper.SelectProjectInstance(pr); SY.close = true; return end
+      if path == r.rpp then reaper.SelectProjectInstance(pr); return end
     end
     open_rpp(r, true)
-    SY.note, SY.close = 'Opened ' .. song, true
+    SY.note = 'Opened ' .. song
   end)
 end
 
@@ -242,38 +242,59 @@ local function watch()
 end
 
 ---------------------------------------------------------------- chip + popup
+-- the project's place at a glance: a plain "Local" button, or a filled one with a cloud for a band song
+-- (blue: in step with the band, amber: someone else is ahead or editing, red: conflict)
+local function draw_cloud(dl, x, cy, col)
+  ImGui.DrawList_AddCircleFilled(dl, x + 4, cy + 1.5, 3, col)
+  ImGui.DrawList_AddCircleFilled(dl, x + 8.5, cy - 1, 4.5, col)
+  ImGui.DrawList_AddCircleFilled(dl, x + 13, cy + 1.5, 3, col)
+  ImGui.DrawList_AddRectFilled(dl, x + 4, cy + 1, x + 13, cy + 4.5, col)
+end
+
 function M.chip()
   local st = SY.st
-  local label = 'Band'
-  if st and st.bound then
-    if SY.conflict then label = 'Conflict'
-    elseif behind(st) then label = 'Version ' .. tostring(st.head) .. ' available'
-    elseif mine(st) then label = 'Editing version ' .. tostring(st.base or 0)
-    elseif st.lock then label = tostring(st.lock.name) .. ' editing'
-    else label = 'Version ' .. tostring(st.base or 0) end
+  local shared = st and st.bound
+  local label, fill = 'Local', nil
+  if shared then
+    -- the song's name and the version this copy is at, e.g. "Sync V0 Test v4"; the state rides after it
+    local name = tostring(st.song)
+    if #name > 24 then name = name:sub(1, 23) .. '…' end
+    local here = name .. ' v' .. tostring(st.base or 0)
+    if SY.conflict then label, fill = here .. ' · conflict', C.danger
+    elseif behind(st) then label, fill = here .. ' · v' .. tostring(st.head) .. ' available', C.warn
+    elseif mine(st) then label, fill = here .. ' · editing', C.value
+    elseif st.lock then label, fill = here .. ' · ' .. tostring(st.lock.name) .. ' editing', C.warn
+    else label, fill = here, C.value end
   end
   if SY.busy and SY.busy ~= 'status' then label = SY.busy:gsub('^%l', string.upper) .. '…' end
-  local attention = SY.conflict or behind(st) or (st and st.bound and st.lock and not mine(st))
-  if P.chip('sync', label, attention and C.accent or C.muted, false) then
-    -- the popup opens away from the chip's edge of the panel and stays inside it (a popup reaching outside the
-    -- panel becomes its own OS window)
-    local x, y = ImGui.GetItemRectMin(ctx)
-    local _, y2 = ImGui.GetItemRectMax(ctx)
-    local wx, wy = ImGui.GetWindowPos(ctx)
-    local ww, wh = ImGui.GetWindowSize(ctx)
-    SY.anchor = { x = x, y = y, y2 = y2, wx = wx, wy = wy, ww = ww, wh = wh }
-    refresh()
-    ImGui.OpenPopup(ctx, 'syncpop')
+  local clicked
+  if not shared then
+    clicked = P.chip('sync', label, C.muted, false)
+  else
+    local h = ImGui.GetFrameHeight(ctx) - 2
+    local tw = ImGui.CalcTextSize(ctx, label)
+    local w = tw + 18 + 20
+    clicked = ImGui.InvisibleButton(ctx, '##chip_sync', w, h)
+    local x1, y1 = ImGui.GetItemRectMin(ctx)
+    local dl = ImGui.GetWindowDrawList(ctx)
+    local hot = ImGui.IsItemHovered(ctx)
+    ImGui.DrawList_AddRectFilled(dl, x1, y1, x1 + w, y1 + h, hot and (fill & 0xFFFFFF00 | 0xD8) or fill, 3)
+    draw_cloud(dl, x1 + 7, y1 + h / 2, 0xFFFFFFFF)
+    ImGui.DrawList_AddText(dl, x1 + 27, y1 + (h - ImGui.GetTextLineHeight(ctx)) / 2, 0xFFFFFFFF, label)
+  end
+  if clicked then
+    SY.view = not SY.view -- the Band window beside the panel, open until closed (a popup closed on every click)
+    if SY.view then refresh() end
   end
   if ImGui.IsItemHovered(ctx) then
-    local tip = 'This project is only on this computer. Share it, or open a band song'
-    if st and st.bound then
-      tip = ('%s · you have version %d · latest is version %d\n%s'):format(st.song, st.base or 0, st.head or 0,
-        st.lock and (mine(st) and 'You are editing' or (tostring(st.lock.name) .. ' is editing')) or 'Nobody is editing')
+    local tip = 'Local project: only on this computer. Share it, or open a band song'
+    if shared then
+      tip = ('Band project %s (synced) · you have version %d · latest is version %d\n%s'):format(st.song, st.base or 0,
+        st.head or 0, st.lock and (mine(st) and 'You are editing' or (tostring(st.lock.name) .. ' is editing'))
+        or 'Nobody is editing')
     end
     P.show_tip(tip)
   end
-  M.popup()
 end
 
 local function field(id, hint, v)
@@ -371,44 +392,45 @@ local function share(st, off)
   end
 end
 
+-- the room's other songs, most recently touched first, a page at a time; Open puts one in its own tab
+local PAGE = 8
 local function song_list(st, off)
   local list = {}
   for _, x in ipairs(type(st.songs) == 'table' and st.songs or {}) do
     if type(x) == 'table' and x.song ~= st.song then list[#list + 1] = x end
   end
   if #list == 0 then return end
-  ImGui.Spacing(ctx)
+  local pages = math.ceil(#list / PAGE)
+  SY.page = math.max(1, math.min(SY.page or 1, pages))
+  ImGui.Dummy(ctx, 0, 6)
   ImGui.Separator(ctx)
-  ImGui.TextDisabled(ctx, st.bound and 'Other band songs' or 'Band songs')
-  for i, x in ipairs(list) do
+  ImGui.TextDisabled(ctx, (st.bound and 'Other band songs' or 'Band songs') .. ' · last changed first')
+  for i = (SY.page - 1) * PAGE + 1, math.min(#list, SY.page * PAGE) do
+    local x = list[i]
     local who = type(x.lock) == 'table' and x.lock.name and (tostring(x.lock.name) .. ' editing')
-      or ((x.by or '') ~= '' and ('by ' .. tostring(x.by)) or '')
+      or ((x.by or '') ~= '' and tostring(x.by) or '')
     local bw = 52
     ImGui.AlignTextToFramePadding(ctx)
-    ImGui.Text(ctx, P.truncate(tostring(x.song), ImGui.GetContentRegionAvail(ctx) - bw - 90))
+    ImGui.Text(ctx, P.truncate(tostring(x.song), math.max(60, ImGui.GetContentRegionAvail(ctx) - bw - 170)))
     ImGui.SameLine(ctx)
-    line(('version %d %s'):format(x.head or 0, who), C.muted)
+    line(('version %d · %s · %s'):format(x.head or 0, who, age(x.ts)), C.muted)
     ImGui.SameLine(ctx, 0, 0)
     ImGui.SetCursorPosX(ctx, ImGui.GetCursorPosX(ctx) + math.max(4, ImGui.GetContentRegionAvail(ctx) - bw))
     if P.chip('syncopen' .. i, 'Open', C.muted, false, off) then open_song(x.song) end
   end
+  if pages > 1 then
+    if P.chip('syncprev', 'Prev', C.muted, false, SY.page == 1) then SY.page = SY.page - 1 end
+    ImGui.SameLine(ctx, 0, 6)
+    ImGui.AlignTextToFramePadding(ctx)
+    line(('page %d of %d'):format(SY.page, pages), C.muted)
+    ImGui.SameLine(ctx, 0, 6)
+    if P.chip('syncnext', 'Next', C.muted, false, SY.page == pages) then SY.page = SY.page + 1 end
+  end
 end
 
-function M.popup()
-  local a = SY.anchor
-  if a then
-    local w = math.max(220, math.min(380, a.ww - 16))
-    local px = math.max(a.wx + 8, math.min(a.x, a.wx + a.ww - w - 8))
-    if a.wh and a.y2 and a.y - a.wy < (a.wh or 0) / 2 then -- chip in the header: open downward
-      ImGui.SetNextWindowPos(ctx, px, a.y2 + 4, ImGui.Cond_Appearing, 0, 0)
-      ImGui.SetNextWindowSizeConstraints(ctx, w, 0, w, math.max(140, a.wy + a.wh - a.y2 - 16))
-    else
-      ImGui.SetNextWindowPos(ctx, px, a.y - 6, ImGui.Cond_Appearing, 0, 1)
-      ImGui.SetNextWindowSizeConstraints(ctx, w, 0, w, math.max(140, a.y - a.wy - 16))
-    end
-  end
-  if not ImGui.BeginPopup(ctx, 'syncpop') then return end
-  if SY.close then SY.close = false; ImGui.CloseCurrentPopup(ctx) end
+-- the Band window's content (Hibiki.lua draws the window around it, like Agent settings)
+function M.body()
+  ImGui.PushTextWrapPos(ctx, 0)
   if not SY.busy and now() - SY.at > OPEN_EVERY then refresh() end
   local st = SY.st
   local off = SY.busy ~= nil
@@ -430,7 +452,7 @@ function M.popup()
   if SY.busy and SY.busy ~= 'status' then line(SY.busy:gsub('^%l', string.upper) .. '…', C.muted) end
   if SY.err then P.wrapped(SY.err, C.accent) end
   if SY.note and not SY.err then P.wrapped(SY.note, C.value) end
-  ImGui.EndPopup(ctx)
+  ImGui.PopTextWrapPos(ctx)
 end
 
 ---------------------------------------------------------------- tick

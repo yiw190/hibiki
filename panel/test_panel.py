@@ -1575,6 +1575,7 @@ def sync_panel(tmp_proj=True):
       SAVED, OPENED = 0, {}
       reaper.Main_SaveProject = function() SAVED = SAVED + 1 end
       reaper.Main_openProject = function(path) OPENED[#OPENED + 1] = path end
+      RET.GetCursorPosX = function() return 0 end
     """)
     return p, proj
 
@@ -1622,11 +1623,11 @@ def test_sync_chip_and_pull():
     check("sync: the same version isn't auto-pulled twice", "status" in sync_cmds(p)[-1])
     bs.chip()
     ui = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "DrawList_AddText"]
-    check("sync: the chip says a newer version is available", any("Version 4 available" == u.args[5] for u in ui if u.args.n >= 5),
+    check("sync: the chip says a newer version is available", any("Band Song v3 · v4 available" == u.args[5] for u in ui if u.args.n >= 5),
           [u.args[5] for u in ui[-3:]])
-    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Get version 4' end")
-    bs.popup()
-    p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
+    p.lua.execute("RET.BeginChild = function() return true end; RET.Button = function(_, l) return l == 'Get version 4' end")
+    bs.body()
+    p.lua.execute("RET.BeginChild, RET.Button = nil, nil")
     sync_answer(p, sync_cmds(p)[-1], {"n": 4, "by": "Bob", "message": "", "downloaded": 0, "bytes": 0,
                                       "deleted": [], "backup": None, "rpp": proj, "meta": {}})
     check("sync: a pulled project file that isn't on disk is not opened (REAPER's error dialog would block)",
@@ -1637,6 +1638,7 @@ def _status(p, **kw):
     st = {"joined": True, "bound": True, "song": "Band Song", "base": 4, "head": 4, "lock": None, "changed": [],
           "versions": [], "me": "m1", "name": "Yitian"}
     st.update(kw)
+    p.m.bandsync.SY.view = False  # the click below opens the view, which re-reads the status
     p.lua.execute("RET.InvisibleButton = function(_, id) return id == '##chip_sync' end")
     p.m.bandsync.chip()
     p.lua.execute("RET.InvisibleButton = nil")
@@ -1666,9 +1668,9 @@ def test_sync_edit_right_and_conflict():
     bs.tick()
     check("sync: holding it, further edits ask for nothing", len(sync_cmds(p)) == n)
 
-    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Commit version 5' end")
-    bs.popup()
-    p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
+    p.lua.execute("RET.BeginChild = function() return true end; RET.Button = function(_, l) return l == 'Commit version 5' end")
+    bs.body()
+    p.lua.execute("RET.BeginChild, RET.Button = nil, nil")
     cmds = sync_cmds(p)
     check("sync: Commit runs `hibiki sync commit`", ("commit '%s'" % proj) in cmds[-1], cmds[-1:])
     sync_answer(p, cmds[-1], {"error": "server has v5 (Bob), you started from v4", "conflict": True, "head": 5,
@@ -1679,10 +1681,10 @@ def test_sync_edit_right_and_conflict():
     check("sync: an edited project that is behind is not auto-pulled", "pull" not in sync_cmds(p)[-1])
     bs.chip()
     ui = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "DrawList_AddText"]
-    check("sync: the chip says Conflict", any("Conflict" == u.args[5] for u in ui if u.args.n >= 5))
-    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Keep as new song' end")
-    bs.popup()
-    p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
+    check("sync: the chip says Conflict", any("Band Song v4 · conflict" == u.args[5] for u in ui if u.args.n >= 5))
+    p.lua.execute("RET.BeginChild = function() return true end; RET.Button = function(_, l) return l == 'Keep as new song' end")
+    bs.body()
+    p.lua.execute("RET.BeginChild, RET.Button = nil, nil")
     cmds = sync_cmds(p)
     check("sync: Keep as new song forks under a suggested name", ("fork '%s' --song 'Band Song Yitian'" % proj) in cmds[-1],
           cmds[-1:])
@@ -1691,10 +1693,10 @@ def test_sync_edit_right_and_conflict():
           bs.SY.note)
     sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Band Song", "base": 4, "head": 5,
                                       "lock": None, "changed": ["Song.RPP"], "versions": [], "me": "m1", "name": "Yitian"})
-    p.lua.execute("RET.BeginPopup = function() return true end;"
+    p.lua.execute("RET.BeginChild = function() return true end;"
                   "RET.InvisibleButton = function(_, id) return id == '##chip_syncdrop' end")
-    bs.popup()
-    p.lua.execute("RET.BeginPopup, RET.InvisibleButton = nil, nil")
+    bs.body()
+    p.lua.execute("RET.BeginChild, RET.InvisibleButton = nil, nil")
     check("sync: Drop mine pulls the band's version", ("pull '%s'" % proj) in sync_cmds(p)[-1], sync_cmds(p)[-1:])
 
 
@@ -1713,16 +1715,14 @@ def test_sync_share_open_and_popup_place():
                                       "songs": [{"song": "Band Song", "head": 4, "by": "Bob", "ts": 0, "lock": None},
                                                 {"song": "Other", "head": 1, "by": "Ann", "ts": 0,
                                                  "lock": {"memberId": "m2", "name": "Ann", "since": 0}}]})
-    p.lua.execute("UI = {}; RET.BeginPopup = function() return true end;"
+    p.lua.execute("UI = {}; RET.BeginChild = function() return true end;"
                   "RET.Button = function(_, l) return l == 'Share as new song' end")
-    bs.popup()
-    p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
-    pos = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "SetNextWindowPos"]
-    check("sync popup: opens upward from the chip, inside the panel",
-          len(pos) == 1 and pos[0].args[3] == 494 and pos[0].args[5] == 0 and pos[0].args[6] == 1,
-          [list(u.args.values()) for u in pos])
+    bs.body()
+    p.lua.execute("RET.BeginChild, RET.Button = nil, nil")
+    check("sync: the chip opens the Band window (not a popup)", bs.SY.view is True)
     texts = [u.args[2] for u in p.lua_list(p.lua.globals().UI) if u.name in ("Text", "TextColored") and u.args.n >= 2]
-    check("sync popup: a local project lists the band's songs", "Band Song" in texts and "Other" in texts, texts)
+    check("sync view: a local project lists the band's songs, last changed first",
+          "Band Song" in texts and "Other" in texts and texts.index("Band Song") < texts.index("Other"), texts)
     cmds = sync_cmds(p)
     check("sync: Share binds under a new name only", ("bind '%s' --new --song 'Song'" % proj) in cmds[-1], cmds[-1:])
     sync_answer(p, cmds[-1], {"song": "Song", "head": 0, "base": 0})
@@ -1737,26 +1737,50 @@ def test_sync_share_open_and_popup_place():
     other.mkdir(parents=True)
     (other / "Band.RPP").write_text("<REAPER_PROJECT\n>\n")
     p.lua.execute("CMD_IDS = {}; reaper.Main_OnCommand = function(id) CMD_IDS[#CMD_IDS + 1] = id end;"
-                  "RET.BeginPopup = function() return true end;"
+                  "RET.BeginChild = function() return true end;"
                   "RET.InvisibleButton = function(_, id) return id == '##chip_syncopen1' end")
-    bs.popup()
-    p.lua.execute("RET.BeginPopup, RET.InvisibleButton = nil, nil")
+    bs.body()
+    p.lua.execute("RET.BeginChild, RET.InvisibleButton = nil, nil")
     cmds = sync_cmds(p)
     check("sync: Open asks the CLI for the song's folder", "sync --json open 'Band Song'" in cmds[-1], cmds[-1:])
     sync_answer(p, cmds[-1], {"n": 4, "by": "Bob", "rpp": str(other / "Band.RPP"), "meta": {}, "downloaded": 1})
     check("sync: the song opens in a new tab", p.lua_list(p.lua.globals().CMD_IDS) == [40859]
           and p.lua_list(p.lua.globals().OPENED)[-1] == "noprompt:" + str(other / "Band.RPP"),
           p.lua_list(p.lua.globals().OPENED))
-    p.lua.execute("RET.InvisibleButton = function(_, id) return id == '##chip_sync' end;"
-                  "RET.GetItemRectMin = function() return 30, 110 end; RET.GetItemRectMax = function() return 60, 130 end;"
-                  "RET.GetWindowPos = function() return 0, 100 end; RET.GetWindowSize = function() return 400, 600 end;"
-                  "RET.BeginPopup = function() return false end")
-    p.lua.execute("UI = {}")
+    p.lua.execute("UI = {}; RET.Begin = function() return true, true end")
+    p.m.frame()
+    p.lua.execute("RET.Begin = nil")
+    wins = [u.args[2] for u in p.lua_list(p.lua.globals().UI) if u.name == "Begin" and u.args.n >= 2]
+    check("sync window: drawn as its own window beside the panel, like Agent settings", "Band###hibiki_band" in wins, wins)
+    p.lua.execute("RET.InvisibleButton = function(_, id) return id == '##chip_sync' end")
     bs.chip()
-    pos = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "SetNextWindowPos"]
-    check("sync popup: from the header chip it opens downward",
-          len(pos) == 1 and pos[0].args[3] == 134 and pos[0].args[5] == 0 and pos[0].args[6] == 0,
-          [list(u.args.values()) for u in pos])
+    p.lua.execute("RET.InvisibleButton = nil")
+    check("sync window: the chip closes it again", bs.SY.view is False)
+
+
+def test_sync_local_or_band_chip():
+    if OS_NAME.startswith("Win"):
+        return
+    p, proj = sync_panel()
+    bs = p.m.bandsync
+
+    def drawn():
+        p.lua.execute("UI = {}")
+        bs.chip()
+        ui = p.lua_list(p.lua.globals().UI)
+        return ([u.args[5] for u in ui if u.name == "DrawList_AddText" and u.args.n >= 5],
+                len([u for u in ui if u.name == "DrawList_AddCircleFilled"]),
+                [u.args[6] for u in ui if u.name == "DrawList_AddRectFilled" and u.args.n >= 6])
+    labels, clouds, _ = drawn()
+    check("sync chip: an unchecked / local project reads Local, no cloud", "Local" in labels and clouds == 0, labels)
+    _status(p)
+    labels, clouds, fills = drawn()
+    check("sync chip: a band project gets the cloud and its version", "Band Song v4" in labels and clouds == 3, labels)
+    blue = fills[0]
+    _status(p, head=5, changed=["Song.RPP"])  # edited, so it isn't pulled by itself
+    labels, clouds, fills = drawn()
+    check("sync chip: behind the band it turns another colour", "Band Song v4 · v5 available" in labels and fills[0] != blue,
+          (labels, fills[:1], blue))
 
 
 def test_sync_watch():

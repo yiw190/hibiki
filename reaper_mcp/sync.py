@@ -385,8 +385,10 @@ def cmd_status(a):
         return 0
     cfg = load_config()
     cli = Client(cfg)
-    songs = [{"song": s["song"], "head": s.get("head", 0), "by": s.get("name") or "", "ts": s.get("ts") or 0,
-              "lock": s.get("lock")} for s in ok(cli.req("GET", "/songs"))]
+    songs = [{"song": s["song"], "head": s.get("head", 0), "by": s.get("name") or "",
+              "ts": max(s.get("ts") or 0, (s.get("lock") or {}).get("since") or 0), "lock": s.get("lock")}
+             for s in ok(cli.req("GET", "/songs"))]
+    songs.sort(key=lambda s: -s["ts"])  # most recently touched first: a new version or someone starting to edit
     if not state.get("song"):
         out(a, {"joined": True, "bound": False, "name": cfg.get("name"), "room": cfg.get("room"), "songs": songs},
             "not bound: `hibiki sync bind <project.RPP> --song NAME`")

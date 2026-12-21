@@ -1977,6 +1977,56 @@ end
 
 -- Agent settings pops out as a real window in the style of REAPER's Routing window: small type, two columns of
 -- grey group boxes with labelled rows, white fields, light buttons, LED toggles
+-- the Band window (panel/sync.lua): a separate window beside the panel like Agent settings, same title bar
+local function band_window()
+  if not (bandsync and bandsync.SY.view) then return end
+  local cols = {
+    { ImGui.Col_WindowBg, C.win }, { ImGui.Col_Text, C.win_text }, { ImGui.Col_TextDisabled, shade(C.win_text, 0x30) },
+    { ImGui.Col_Border, C.win_line }, { ImGui.Col_Separator, C.win_line },
+    { ImGui.Col_FrameBg, C.win_field }, { ImGui.Col_FrameBgHovered, 0xFFFFFFFF }, { ImGui.Col_FrameBgActive, 0xFFFFFFFF },
+    { ImGui.Col_Header, C.win_sel }, { ImGui.Col_HeaderHovered, alpha(C.win_sel, 0xB0) },
+    { ImGui.Col_HeaderActive, C.win_sel }, { ImGui.Col_ScrollbarGrab, C.win_line },
+  }
+  for _, c in ipairs(cols) do ImGui.PushStyleColor(ctx, c[1], c[2]) end
+  ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowPadding, 10, 8)
+  ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowRounding, 0)
+  ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowBorderSize, 1)
+  local W = 380
+  local at = S.panel_rect and { S.panel_rect[1], S.panel_rect[2] } -- left of the panel, flush with its top
+  if at then ImGui.SetNextWindowPos(ctx, at[1], at[2], ImGui.Cond_Appearing, 1, 0) end
+  ImGui.SetNextWindowSizeConstraints(ctx, W, 0, W, 720)
+  local visible, open = ImGui.Begin(ctx, 'Band###hibiki_band', true,
+    ImGui.WindowFlags_NoCollapse | ImGui.WindowFlags_AlwaysAutoResize | ImGui.WindowFlags_NoTitleBar
+    | (ImGui.WindowFlags_NoDocking or 0))
+  if visible then
+    local dl = ImGui.GetWindowDrawList(ctx)
+    do -- title bar like Agent settings: traffic lights (red closes), centred bold title, drag anywhere to move
+      local wx, wy = ImGui.GetWindowPos(ctx)
+      local ww = ImGui.GetWindowSize(ctx)
+      local th = 24
+      ImGui.DrawList_AddRectFilled(dl, wx, wy, wx + ww, wy + th, C.win_title)
+      ImGui.DrawList_AddLine(dl, wx, wy + th, wx + ww, wy + th, C.win_line, 1)
+      local lights = { 0xFF5F57FF, 0xFEBC2EFF, 0x28C840FF }
+      for i, col in ipairs(lights) do ImGui.DrawList_AddCircleFilled(dl, wx + 8 + 6 + (i - 1) * 20, wy + th / 2, 6, col) end
+      ImGui.SetCursorScreenPos(ctx, wx + 8, wy + th / 2 - 6)
+      if ImGui.InvisibleButton(ctx, '##band_close', 12, 12) then open = false end
+      ImGui.PushFont(ctx, F.bold, FONT_SIZE)
+      local t = 'Band'
+      local tw = ImGui.CalcTextSize(ctx, t)
+      ImGui.DrawList_AddText(dl, wx + (ww - tw) / 2, wy + (th - ImGui.GetTextLineHeight(ctx)) / 2, C.win_text, t)
+      ImGui.PopFont(ctx)
+      ImGui.SetCursorScreenPos(ctx, wx + 10, wy + th + 8)
+    end
+    ImGui.Dummy(ctx, W - 20, 0)
+    bandsync.body()
+    if ImGui.IsWindowFocused(ctx, ImGui.FocusedFlags_RootAndChildWindows) and ImGui.IsKeyPressed(ctx, ImGui.Key_Escape) then open = false end
+    ImGui.End(ctx)
+  end
+  ImGui.PopStyleVar(ctx, 3)
+  ImGui.PopStyleColor(ctx, #cols)
+  if open == false then bandsync.SY.view = false end
+end
+
 local function cfg_window()
   local SMALL = 12
   -- other scripts (the agent via MCP) can pop the window open: SetExtState('Hibiki', 'open', 'settings')
@@ -3301,6 +3351,7 @@ local function frame()
   end
   pm('end')
   cfg_window()
+  band_window()
   pm('settings')
   ImGui.PopStyleVar(ctx, #VARS)
   ImGui.PopStyleColor(ctx, #COLORS)

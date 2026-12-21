@@ -147,6 +147,9 @@ check("already has a song" in r["error"], "bind --new refuses an existing song n
 r = run("alice", "status", C)
 check(r["bound"] is False and any(x["song"] == SONG and x["head"] >= 3 for x in r["songs"]),
       "status lists the room's songs with their version")
+ts = [x["ts"] for x in r["songs"]]
+check(ts == sorted(ts, reverse=True) and r["songs"][0]["song"] == SONG + " alt",
+      "songs come most recently touched first")
 r = run("bob", "open", SONG)
 check(r["rpp"] == os.path.join(B, "Song.RPP") or r["rpp"].endswith("Song.RPP"), "open answers a project file")
 first = r["rpp"]
