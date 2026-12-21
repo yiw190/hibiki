@@ -1,11 +1,11 @@
 -- Hibiki sync: share this project with the band through a Hibiki Live room (`hibiki sync`).
--- One straight version history per song and one editor at a time (the lock), so there are no branches to merge:
---   open     a shared project that is behind and untouched pulls itself
---   edit     the first change takes the edit right (lock) when nobody holds it; otherwise the edits are a draft
---   commit   save -> freeze the tracks other members can't play -> upload -> unfreeze -> release the edit right
---   conflict someone shared a newer version or is editing: discard mine (backed up) and pull, or save as a new song
+-- One straight version history per song and no lock: whoever publishes first wins, so there are no branches to merge.
+--   edit     saving stays on this computer; the first change tells the band "<name> is editing" (a hint, not a lock)
+--   publish  save -> freeze the tracks other members can't play -> upload -> unfreeze; the server takes it only as
+--            the next version of the one it started from, so a publish that lost the race comes back as a conflict
+--   conflict someone published first: get theirs (mine backed up in .hibiki/backup) or keep mine as a new song
+--   get      only on request (Get, or opening a song from the list): an open project is never replaced underneath you
 --   watch    the gateway polls the room; other members' versions / edits show up here within seconds
---   pull     save -> download (changed local files are backed up in .hibiki/backup) -> reopen the project
 -- Hibiki.lua loads this file with dofile and calls the returned function once with its helpers.
 return function(P)
 local ImGui, ctx, C = P.ImGui, P.ctx, P.C
@@ -13,7 +13,7 @@ local M = {}
 local SY = {
   st = nil, at = -math.huge, proj = nil, busy = nil, busy_at = 0, err = nil, note = nil,
   invite = '', name = '', song = '', msg = '', force = false,
-  conflict = nil, fork = '', auto_lock_for = nil, auto_pull_for = nil,
+  conflict = nil, fork = '', pull_on_open = nil,
   wseq = 0, wready = false, wat = -math.huge, wbusy = false,
 }
 local STATUS_EVERY, OPEN_EVERY, WATCH_EVERY = 60, 10, 3
@@ -55,11 +55,10 @@ local function run(what, args, cb)
   end)
 end
 
-local function mine(st) return st and st.lock and st.lock.memberId == st.me end
 local function behind(st) return st and st.bound and (st.head or 0) > (st.base or 0) end
 local function dirty() return reaper.IsProjectDirty(0) ~= 0 end
 local function edited(st) return dirty() or (st and type(st.changed) == 'table' and #st.changed > 0) end
-local auto -- defined after pull()
+local pull, presence -- defined below
 
 local function refresh()
   local path = project()
@@ -67,15 +66,19 @@ local function refresh()
   if not path then SY.st = nil; return end
   run('status', 'status ' .. P.q(path), function(r)
     if r.error then return end
-    if type(r.lock) ~= 'table' or r.lock.memberId == nil then r.lock = nil end -- JSON null decodes to an empty table
+    if type(r.editing) ~= 'table' then r.editing = {} end
     if type(r.versions) ~= 'table' then r.versions = {} end
     if type(r.changed) ~= 'table' then r.changed = nil end
     SY.st = r
     if r.bound == false and SY.song == '' then
       SY.song = clean((path:match('([^/\\]+)%.[Rr][Pp][Pp]$') or ''):gsub('[^%w _.-]', ''))
     end
-    if r.bound and SY.conflict and not behind(r) and not (r.lock and not mine(r)) then SY.conflict = nil end
-    auto()
+    if r.bound and SY.conflict and not behind(r) then SY.conflict = nil end
+    if r.bound and SY.pull_on_open == path then -- opened from the song list: catch up once if nothing here changed
+      SY.pull_on_open = nil
+      if behind(r) and not edited(r) then pull(); return end
+    end
+    presence()
   end)
 end
 
@@ -128,17 +131,15 @@ local function commit(fork)
       reaper.Main_SaveProject(0, false)
       if not r.error then baseline(path) end
     end
-    if r.conflict then
-      if type(r.lock) ~= 'table' or r.lock.memberId == nil then r.lock = nil end
-      SY.conflict, SY.err = r, nil
-    end
+    if r.conflict then SY.conflict, SY.err = r, nil end
     if not r.error then
       SY.msg, SY.conflict = '', nil
-      if fork then SY.note = 'Saved as ' .. clean(SY.fork) .. ', version 1' else SY.note = 'Committed version ' .. tostring(r.n) end
+      if SY.st then SY.st.mine_editing = false end -- the server cleared it with the version
+      if fork then SY.note = 'Saved as ' .. clean(SY.fork) .. ', version 1' else SY.note = 'Published version ' .. tostring(r.n) end
       SY.note = SY.note .. (#meta.frozen > 0 and (' · ' .. #meta.frozen .. ' tracks frozen for others') or '')
       if #meta.stale > 0 then
         SY.err = 'Not rendered (you lack the plugin): ' .. names(meta.stale) .. '. Members without it hear silence there '
-          .. 'until someone who has it commits.'
+          .. 'until someone who has it publishes.'
       end
     end
     refresh()
@@ -162,7 +163,7 @@ local function open_rpp(r, new_tab)
   end
 end
 
-local function pull()
+function pull()
   local path = project()
   if not path or path ~= SY.proj then SY.err = 'switch back to the synced project'; return end
   reaper.Main_SaveProject(0, false)
@@ -176,6 +177,7 @@ local function pull()
       SY.err = 'pulled, but another project is active: reopen ' .. path
     end
     SY.conflict = nil
+    if SY.st then SY.st.mine_editing = false end -- the CLI cleared it: nothing of ours is left unpublished
     SY.note = 'Now at version ' .. tostring(r.n) .. (r.backup and ' (your copy is in .hibiki/backup)' or '')
     refresh()
   end)
@@ -191,38 +193,41 @@ local function open_song(song)
       if not pr then break end
       if path == r.rpp then reaper.SelectProjectInstance(pr); return end
     end
+    if r.cloned == false then SY.pull_on_open = r.rpp end -- an older copy: its first status pulls if it's untouched
     open_rpp(r, true)
     SY.note = 'Opened ' .. song
   end)
 end
 
-local function lock(release, force)
-  local path = project()
-  if not path then return end
-  run('lock', 'lock ' .. P.q(path) .. (release and ' --release' or '') .. (force and ' --force' or ''), function(r)
-    if not r.error and not release then SY.note = 'You are editing: the band sees it' end
-    refresh()
+-- "<name> is editing" for the others: on with the first change, off once nothing here differs from a version
+-- (publish and get clear it on the server themselves). Only a hint: anyone can still publish
+function presence()
+  local st, path = SY.st, project()
+  if not (st and st.bound) or SY.busy or path ~= SY.proj then return end
+  local want = edited(st)
+  if want == (st.mine_editing == true) then return end
+  st.mine_editing = want
+  run('editing', 'editing ' .. P.q(path) .. (want and '' or ' --done'), function(r)
+    if type(r.editing) == 'table' then st.editing = r.editing end
   end)
 end
 
--- pull first: a shared project that is behind and untouched catches up by itself (not while playing or recording)
-function auto()
-  local st = SY.st
-  if not (st and st.bound) or SY.busy or project() ~= SY.proj then return end
-  if behind(st) and not edited(st) and not mine(st) and reaper.GetPlayState() & 5 == 0 and SY.auto_pull_for ~= st.head then
-    SY.auto_pull_for = st.head
-    pull()
+local function others_line(st)
+  local out = {}
+  for _, e in ipairs(type(st.editing) == 'table' and st.editing or {}) do
+    if type(e) == 'table' and e.name then out[#out + 1] = tostring(e.name) .. ' (' .. age(e.since):gsub(' ago$', '') .. ')' end
   end
+  return #out > 0 and table.concat(out, ', ') or nil
 end
 
 local function event_text(e)
   if e.kind == 'version' then
-    return tostring(e.by) .. ' shared version ' .. tostring(e.n) .. ((e.message or '') ~= '' and (': ' .. e.message) or '')
-  elseif e.kind == 'editing' then return tostring(e.by) .. ' started editing' end
-  return tostring(e.by) .. ' stopped editing'
+    return tostring(e.by) .. ' published version ' .. tostring(e.n) .. ((e.message or '') ~= '' and (': ' .. e.message) or '')
+  end
+  return tostring(e.by) .. ' started editing'
 end
 
--- the gateway's room watch: other members' versions and edit rights for this song, a few seconds after they happen
+-- the gateway's room watch: other members' versions and edits of this song, a few seconds after they happen
 local function watch()
   if not (P.http_url and P.gateway) or SY.wbusy or now() - SY.wat < WATCH_EVERY then return end
   SY.wbusy, SY.wat = true, now()
@@ -253,7 +258,7 @@ end
 
 function M.attention()
   local st = SY.st
-  return st and st.bound and (SY.conflict or behind(st) or (st.lock and not mine(st))) and true or false
+  return st and st.bound and (SY.conflict or behind(st) or others_line(st)) and true or false
 end
 
 -- the Band / Share window beside the panel, open until closed (a popup closed on every click outside it)
@@ -283,7 +288,8 @@ function M.chip()
     if shared then
       local state = SY.conflict and 'Conflict: open to choose'
         or behind(st) and ('Version ' .. tostring(st.head) .. ' is available')
-        or (st.lock and (mine(st) and 'You are editing' or (tostring(st.lock.name) .. ' is editing')))
+        or (others_line(st) and ('Also editing: ' .. others_line(st)))
+        or (edited(st) and 'Your changes are not published yet')
         or 'Up to date'
       tip = ('Band project %s, version %d (synced)\n%s'):format(st.song, st.base or 0, state)
     end
@@ -328,25 +334,27 @@ local function plugins_box(K)
 end
 
 local function song_box(K, st, off)
-  local lk = st.lock
   K.section('Song', K.col)
   K.box('sync_song', K.col, function(w, x0)
     local lw = 62
     K.label('Name', x0, lw); ImGui.Text(ctx, st.song)
     K.label('Version', x0, lw)
     ImGui.Text(ctx, tostring(st.base or 0) .. (behind(st) and ('   (band is at ' .. tostring(st.head) .. ')') or ''))
+    local mine, conflict = edited(st), SY.conflict or (edited(st) and behind(st))
     local text, col
-    local conflict = SY.conflict or (edited(st) and (behind(st) or (lk and not mine(st))))
     if conflict then
-      text, col = behind(st) and ((last_by(st) or 'Someone') .. ' shared version ' .. tostring(st.head) .. ' while you worked')
-        or (tostring(lk and lk.name or 'Someone') .. ' is editing: your changes can\'t go in'), K.bad
-    elseif behind(st) then text, col = (last_by(st) or 'The band') .. ' shared version ' .. tostring(st.head), K.warn
-    elseif mine(st) then text, col = 'You are editing', K.good
-    elseif lk then text, col = tostring(lk.name) .. ' is editing (' .. age(lk.since) .. ')', K.warn
+      text, col = (last_by(st) or 'Someone') .. ' published version ' .. tostring(st.head) .. ' first', K.bad
+    elseif behind(st) then text, col = (last_by(st) or 'The band') .. ' published version ' .. tostring(st.head), K.warn
+    elseif mine then text, col = 'Your changes are not published yet', K.warn
     else text, col = 'Up to date', K.good end
     K.label('Status', x0, lw)
     ImGui.PushTextWrapPos(ctx, x0 + w - ImGui.GetWindowPos(ctx))
     ImGui.TextColored(ctx, col, text)
+    local also = others_line(st)
+    if also then
+      K.label('Editing', x0, lw)
+      ImGui.TextColored(ctx, K.warn, also .. (mine and ': whoever publishes first wins' or ''))
+    end
     ImGui.PopTextWrapPos(ctx)
     ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)) + 2)
     if conflict then
@@ -356,26 +364,20 @@ local function song_box(K, st, off)
       ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
       if btn(K, 'fork', 'Keep mine as new song', true, off or SY.fork == '') then commit(true) end
       ImGui.SameLine(ctx, 0, 6)
-      if btn(K, 'drop', behind(st) and ('Drop mine, get ' .. tostring(st.head)) or 'Drop mine', false, off) then
-        if behind(st) then pull() else SY.conflict = nil; SY.err = 'Undo your changes (or File > Revert) to drop them' end
-      end
+      if btn(K, 'get', 'Get version ' .. tostring(st.head), false, off) then pull() end
       if ImGui.IsItemHovered(ctx) then P.show_tip('Your files are copied to .hibiki/backup first') end
     elseif behind(st) then
       if btn(K, 'get', 'Get version ' .. tostring(st.head), true, off) then pull() end
-    elseif mine(st) then
+    elseif mine then
       K.label('Message', x0, lw)
       SY.msg = input(K, '##syncmsg', 'What changed', SY.msg, w - lw)
       ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
-      if btn(K, 'commit', 'Commit version ' .. tostring((st.head or 0) + 1), true, off) then commit() end
+      if btn(K, 'commit', 'Publish version ' .. tostring((st.head or 0) + 1), true, off) then commit() end
       ImGui.SameLine(ctx, 0, 6)
-      if btn(K, 'rel', 'Stop editing', false, off) then lock(true) end
-      if ImGui.IsItemHovered(ctx) then P.show_tip('Let others edit again without sharing a version') end
-    elseif lk then
-      if btn(K, 'take', 'Take over', false, off) then lock(false, true) end
-      if ImGui.IsItemHovered(ctx) then P.show_tip('Only if ' .. tostring(lk.name) .. ' forgot to stop editing: '
-        .. 'their unshared work stays on their computer') end
+      if btn(K, 'discard', 'Discard', false, off) then pull() end
+      if ImGui.IsItemHovered(ctx) then P.show_tip('Back to version ' .. tostring(st.base or 0) .. ' (your files are copied to .hibiki/backup first)') end
     else
-      ImGui.TextColored(ctx, K.dim, 'Just start working: the band sees that you are editing.')
+      ImGui.TextColored(ctx, K.dim, 'Saving stays on this computer until you publish.')
     end
   end)
 end
@@ -411,7 +413,8 @@ local function songs_box(K, st, off)
     local bw = ImGui.CalcTextSize(ctx, 'Open') + 20
     for i = (SY.page - 1) * PAGE + 1, math.min(#list, SY.page * PAGE) do
       local x = list[i]
-      local who = type(x.lock) == 'table' and x.lock.name and (tostring(x.lock.name) .. ' editing')
+      local ed = type(x.editing) == 'table' and x.editing[1]
+      local who = type(ed) == 'table' and ed.name and (tostring(ed.name) .. ' editing')
         or ((x.by or '') ~= '' and tostring(x.by) or '')
       local room = w - bw - 8
       local name = P.truncate(tostring(x.song), math.max(40, room * 0.5))
@@ -512,11 +515,7 @@ function M.tick()
   local st = SY.st
   if st and st.bound and path == SY.proj then
     watch()
-    -- the first edit of a current song takes the edit right, so nobody commits underneath it
-    if not SY.busy and not st.lock and not behind(st) and dirty() and SY.auto_lock_for ~= st.base then
-      SY.auto_lock_for = st.base
-      lock(false)
-    end
+    if dirty() and not st.mine_editing then presence() end -- the first change: the band sees it within seconds
   end
 end
 

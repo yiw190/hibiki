@@ -31,7 +31,7 @@ Gemini CLI, ...) run as stdio subprocesses and are served under the same routes,
                                                      and defaults.md (seeded) so they can be opened
   GET  /api/hibiki/sync[?after=<seq>]                band sync watch: {joined, me, seq, events (newer than after),
                                                      songs, error}. The gateway polls the room's songs every 15 s and
-                                                     shows a macOS notification for other members' versions and locks
+                                                     shows a macOS notification for other members' versions and edits
 
 Attachments use Gamut's convention: the message ends with "[Attached files:]" and "- <path>" lines. For ACP agents
 the gateway also sends each file as a prompt block (an image block when the agent accepts images, otherwise a
@@ -1195,8 +1195,8 @@ def messages_after(msgs, after):
 
 
 class SyncWatch:
-    """Other band members' activity in the `hibiki sync` room, polled in the background so a new version or a taken
-    lock reaches the user even when REAPER isn't open (macOS notification) and the panel learns it within seconds."""
+    """Other band members' activity in the `hibiki sync` room, polled in the background so a new version or someone
+    starting to edit reaches the user even when REAPER isn't open (macOS notification) and the panel learns it within seconds."""
     EVERY = 15
 
     def __init__(self):
@@ -1250,11 +1250,11 @@ class SyncWatch:
         if sys.platform != "darwin":
             return
         if e["kind"] == "version":
-            text = "%s shared version %d%s" % (e["by"], e["n"], (": " + e["message"]) if e.get("message") else "")
+            text = "%s published version %d%s" % (e["by"], e["n"], (": " + e["message"]) if e.get("message") else "")
         elif e["kind"] == "editing":
-            text = "%s is editing" % e["by"]
+            text = "%s started editing" % e["by"]
         else:
-            text = "%s stopped editing (free to edit)" % e["by"]
+            return
         quote = lambda v: '"' + str(v)[:200].replace("\\", "\\\\").replace('"', '\\"') + '"'
         try:
             subprocess.Popen(["osascript", "-e", "display notification %s with title %s" % (

@@ -1,7 +1,8 @@
 """hibiki sync: share a REAPER project with the band through a Hibiki Live room.
 
 The server (live/src/sync.js) keeps per-song versions (base + 1 only, so nobody overwrites a version they
-haven't pulled), an advisory lock, and content-addressed files in R2. This side hashes, uploads only
+haven't pulled: whoever publishes first wins, there is no lock), who has unpublished changes (a hint
+for the others), and content-addressed files in R2. This side hashes, uploads only
 what's missing, downloads only what changed, and keeps a local snapshot in <project dir>/.hibiki/sync.json
 so it can tell "I changed this" from "they changed this".
 """
@@ -355,7 +356,7 @@ def cmd_songs(a):
     cli = Client(load_config())
     songs = ok(cli.req("GET", "/songs"))
     lines = [f"{s['song']:<30} v{s['head']:<4} {s.get('name') or '':<12} "
-             + (f"locked by {s['lock']['name']}" if s.get("lock") else "") for s in songs]
+             + ", ".join(e["name"] + " editing" for e in s.get("editing") or []) for s in songs]
     out(a, {"songs": songs}, "\n".join(lines) or "no songs yet")
     return 0
 
@@ -366,7 +367,7 @@ def cmd_bind(a):
         raise SyncError("song names: letters, digits, space, _ . - (max 64)")
     cli = Client(load_config())
     info = ok(cli.req("GET", cli.song_path(a.song)))
-    if a.new and (info["head"] or info["lock"]):
+    if a.new and info["head"]:
         raise SyncError(f"the band already has a song called {a.song!r}: pick another name")
     state.update(song=a.song, base=state.get("base", 0) if state.get("song") == a.song else 0)
     state.setdefault("snapshot", {})
@@ -386,7 +387,8 @@ def cmd_status(a):
     cfg = load_config()
     cli = Client(cfg)
     songs = [{"song": s["song"], "head": s.get("head", 0), "by": s.get("name") or "",
-              "ts": max(s.get("ts") or 0, (s.get("lock") or {}).get("since") or 0), "lock": s.get("lock")}
+              "ts": max([s.get("ts") or 0] + [e.get("since") or 0 for e in s.get("editing") or []]),
+              "editing": others(s.get("editing"), cfg.get("id"))}
              for s in ok(cli.req("GET", "/songs"))]
     songs.sort(key=lambda s: -s["ts"])  # most recently touched first: a new version or someone starting to edit
     if not state.get("song"):
@@ -396,12 +398,14 @@ def cmd_status(a):
     info = ok(cli.req("GET", cli.song_path(state["song"]) + "?limit=10"))
     changed = changed_paths(root, state.get("snapshot", {})) if state.get("snapshot") else None
     data = {"joined": True, "bound": True, "song": state["song"], "base": state.get("base", 0), "head": info["head"],
-            "lock": info["lock"], "changed": changed, "versions": info["versions"], "me": cfg.get("id"),
-            "name": cfg.get("name"), "rpp": os.path.join(root, state["rpp"]), "songs": songs}
-    lk = info["lock"]
+            "editing": others(info.get("editing"), cfg.get("id")), "changed": changed, "versions": info["versions"],
+            "mine_editing": any(e.get("memberId") == cfg.get("id") for e in info.get("editing") or []),
+            "me": cfg.get("id"), "name": cfg.get("name"), "rpp": os.path.join(root, state["rpp"]), "songs": songs}
     text = [f"song {state['song']}: you have v{data['base']}, server v{info['head']}"
-            + (" (pull needed)" if info["head"] > data["base"] else ""),
-            f"lock: {lk['name']} since {time.strftime('%m-%d %H:%M', time.localtime(lk['since'] / 1000))}" if lk else "lock: free",
+            + (" (pull needed)" if info["head"] > data["base"] else "")]
+    text += [f"{e['name']} has unpublished changes since {time.strftime('%m-%d %H:%M', time.localtime(e['since'] / 1000))}"
+             for e in data["editing"]]
+    text += [
             "local changes: " + ("unknown (never synced)" if changed is None else (", ".join(changed) or "none"))]
     for v in info["versions"]:
         text.append(f"  v{v['n']:<4} {time.strftime('%m-%d %H:%M', time.localtime(v['ts'] / 1000))} {v['name']:<12} {v['message']}")
@@ -409,21 +413,29 @@ def cmd_status(a):
     return 0
 
 
-def cmd_lock(a):
+def others(editing, me) -> list:
+    return [e for e in editing or [] if e.get("memberId") != me]
+
+
+def cmd_editing(a):
+    """Tell the band you have unpublished changes (--done: not any more). Only a hint: nothing is locked."""
     root, state = find_project(a.project)
     need_bound(state)
-    cli = Client(load_config())
-    if a.release:
-        r = ok(cli.req("DELETE", cli.song_path(state["song"]) + "/lock", body={"force": a.force}))
-        out(a, r, "lock released")
-        return 0
-    info = ok(cli.req("GET", cli.song_path(state["song"]) + "?limit=1"))
-    if info["head"] > state.get("base", 0) and not a.force:
-        raise SyncError(f"server has v{info['head']}, you have v{state.get('base', 0)}: pull before taking the lock")
-    r = ok(cli.req("POST", cli.song_path(state["song"]) + "/lock", body={"force": a.force, "note": a.note or ""}))
-    took = r.get("tookFrom")
-    out(a, r, "you hold the lock" + (f" (taken from {took['name']})" if took else ""))
+    cfg = load_config()
+    cli = Client(cfg)
+    path = cli.song_path(state["song"]) + "/editing"
+    r = ok(cli.req("DELETE", path) if a.done else cli.req("POST", path, body={"base": state.get("base", 0)}))
+    data = {"editing": others(r.get("editing"), cfg.get("id"))}
+    out(a, data, ("cleared" if a.done else "the band sees you editing")
+        + "".join(f"; {e['name']} is editing too" for e in data["editing"]))
     return 0
+
+
+def conflict(root, state, head, by):
+    """Someone published first: the panel offers "get theirs (mine backed up)" or "save mine as a new song"."""
+    changed = changed_paths(root, state.get("snapshot", {})) if state.get("snapshot") else None
+    return SyncError(f"{by or 'someone'} published v{head} first (you started from v{state.get('base', 0)})",
+                     conflict=True, head=head, base=state.get("base", 0), by=by, changed=changed)
 
 
 def cmd_commit(a):
@@ -435,17 +447,8 @@ def cmd_commit(a):
     song = state["song"]
     info = ok(cli.req("GET", cli.song_path(song) + "?limit=1"))
     base = state.get("base", 0)
-    lk = info["lock"]
-    if info["head"] != base or (lk and lk["memberId"] != cfg.get("id")):
-        # someone got there first: the panel offers "discard mine and pull" or "save mine as a new song"
-        changed = changed_paths(root, state.get("snapshot", {})) if state.get("snapshot") else None
-        last = (info.get("versions") or [{}])[0]
-        why = (f"server has v{info['head']} ({last.get('name', '?')}), you started from v{base}"
-               if info["head"] != base else f"{lk['name']} is editing this song")
-        raise SyncError(why, conflict=True, head=info["head"], base=base, lock=lk, by=last.get("name"),
-                        changed=changed)
-    if not lk:
-        ok(cli.req("POST", cli.song_path(song) + "/lock", body={"note": "committing"}))
+    if info["head"] != base:
+        raise conflict(root, state, info["head"], (info.get("versions") or [{}])[0].get("name"))
 
     files, norm, outside, missing = scan(root, state["rpp"], state.get("snapshot"))
     if outside:
@@ -467,8 +470,6 @@ def cmd_commit(a):
         sent += f["size"]
     manifest = {rel: {"sha256": f["sha256"], "size": f["size"]} for rel, f in files.items()}
     if manifest == state.get("files") and not a.allow_empty:
-        if not lk:
-            cli.req("DELETE", cli.song_path(song) + "/lock", body={})
         raise SyncError(f"nothing changed since v{base}")
     meta = {"rpp": state["rpp"], "platform": sys.platform}
     if a.meta:
@@ -476,13 +477,15 @@ def cmd_commit(a):
     if a.meta_file:
         with open(a.meta_file, encoding="utf-8") as fh:
             meta.update(json.load(fh))
-    r = ok(cli.req("POST", cli.song_path(song) + "/versions",
-                   body={"base": base, "message": a.message or "", "files": manifest, "meta": meta, "release": not a.keep_lock}))
+    r = cli.req("POST", cli.song_path(song) + "/versions",
+                body={"base": base, "message": a.message or "", "files": manifest, "meta": meta})
+    if isinstance(r, dict) and r.get("status") == 409 and "head" in r:  # published while we were uploading
+        raise conflict(root, state, r["head"], r.get("by"))
+    ok(r)
     state.update(base=r["n"], files=manifest, snapshot=local_snapshot(root, files))
     write_state(root, state)
-    out(a, {"n": r["n"], "uploaded": len(seen), "bytes": sent, "files": len(files), "lock": r["lock"]},
-        f"committed v{r['n']}: {len(files)} files, uploaded {len(seen)} ({sent / 1e6:.1f} MB)"
-        + ("" if a.keep_lock else ", lock released"))
+    out(a, {"n": r["n"], "uploaded": len(seen), "bytes": sent, "files": len(files)},
+        f"published v{r['n']}: {len(files)} files, uploaded {len(seen)} ({sent / 1e6:.1f} MB)")
     return 0
 
 
@@ -551,6 +554,8 @@ def cmd_pull(a):
     state.update(base=man["n"], files=new, rpp=rpp)
     state["snapshot"] = local_snapshot(root, new)
     write_state(root, state)
+    if a.version is None:  # at the latest with no changes of our own left: no longer editing
+        cli.req("DELETE", cli.song_path(song) + "/editing")
     out(a, {"n": man["n"], "by": man["by"]["name"], "message": man.get("message", ""), "downloaded": len(to_get),
             "bytes": total, "deleted": to_delete, "backup": backup, "rpp": os.path.join(root, rpp), "meta": man.get("meta", {})},
         f"now at v{man['n']} ({man['by']['name']}: {man.get('message', '')}); downloaded {len(to_get)} files "
@@ -612,14 +617,14 @@ def cmd_baseline(a):
 
 
 def cmd_fork(a):
-    """Save this project as a new song (the way out when someone else committed or holds the lock): the folder is
+    """Save this project as a new song (the way out when someone else published first): the folder is
     rebound to the new name and committed as its v1; the old song keeps its own history."""
     root, state = find_project(a.project)
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$", a.song):
         raise SyncError("song names: letters, digits, space, _ . - (max 64)")
     cli = Client(load_config())
     info = ok(cli.req("GET", cli.song_path(a.song) + "?limit=1"))
-    if info["head"] or info["lock"]:
+    if info["head"]:
         raise SyncError(f"a song called {a.song!r} already exists: pick another name")
     before = dict(state)
     state.update(song=a.song, base=0, files={})
@@ -633,22 +638,21 @@ def cmd_fork(a):
 
 
 def room_songs(cli: Client) -> dict:
-    """{song: {"head", "name", "message", "ts", "lock"}} for the whole room (one cheap request)."""
+    """{song: {"head", "name", "message", "ts", "editing"}} for the whole room (one cheap request)."""
     return {s["song"]: s for s in ok(cli.req("GET", "/songs", timeout=20))}
 
 
 def song_events(prev: dict, cur: dict, me: str, my_name: str = "") -> list:
-    """What other members did between two room_songs() readings: new versions, lock taken / released."""
+    """What other members did between two room_songs() readings: new versions, someone starting to edit."""
     ev = []
     for song, s in cur.items():
         p = prev.get(song) or {}
         if (s.get("head") or 0) > (p.get("head") or 0) and s.get("name") != my_name:
             ev.append({"kind": "version", "song": song, "n": s["head"], "by": s.get("name"), "message": s.get("message") or ""})
-        lk, plk = s.get("lock"), p.get("lock")
-        if lk and (not plk or plk.get("memberId") != lk.get("memberId")) and lk.get("memberId") != me:
-            ev.append({"kind": "editing", "song": song, "by": lk.get("name")})
-        if plk and not lk and plk.get("memberId") != me and (s.get("head") or 0) == (p.get("head") or 0):
-            ev.append({"kind": "released", "song": song, "by": plk.get("name")})
+        was = {e.get("memberId") for e in p.get("editing") or []}
+        for e in others(s.get("editing"), me):
+            if e.get("memberId") not in was:
+                ev.append({"kind": "editing", "song": song, "by": e.get("name")})
     return ev
 
 
@@ -696,19 +700,16 @@ def parser():
     op.add_argument("song")
     op.add_argument("--dir", help="parent folder (default ~/Documents/Hibiki Songs)")
     op.set_defaults(fn=cmd_open)
-    st = sub.add_parser("status", help="versions, lock, local changes")
+    st = sub.add_parser("status", help="versions, who is editing, local changes")
     st.add_argument("project")
     st.set_defaults(fn=cmd_status)
-    lk = sub.add_parser("lock", help="take the song's lock before editing (--release to give it back)")
-    lk.add_argument("project")
-    lk.add_argument("--release", action="store_true")
-    lk.add_argument("--force", action="store_true", help="take or release it even if someone else holds it")
-    lk.add_argument("--note")
-    lk.set_defaults(fn=cmd_lock)
-    c = sub.add_parser("commit", help="upload the saved project as the next version")
+    ed = sub.add_parser("editing", help="tell the band you have unpublished changes (--done: not any more)")
+    ed.add_argument("project")
+    ed.add_argument("--done", action="store_true")
+    ed.set_defaults(fn=cmd_editing)
+    c = sub.add_parser("commit", help="publish the saved project as the next version (first to publish wins)")
     c.add_argument("project")
     c.add_argument("-m", "--message", default="")
-    c.add_argument("--keep-lock", action="store_true")
     c.add_argument("--allow-empty", action="store_true")
     c.add_argument("--meta", help=argparse.SUPPRESS)  # JSON merged into the version's meta (panel: frozen tracks)
     c.add_argument("--meta-file", help=argparse.SUPPRESS)
@@ -717,11 +718,10 @@ def parser():
     fk.add_argument("project")
     fk.add_argument("--song", required=True)
     fk.add_argument("-m", "--message", default="")
-    fk.add_argument("--keep-lock", action="store_true")
     fk.add_argument("--meta", help=argparse.SUPPRESS)
     fk.add_argument("--meta-file", help=argparse.SUPPRESS)
     fk.set_defaults(fn=cmd_fork)
-    w = sub.add_parser("watch", help="print other members' new versions and locks as they happen")
+    w = sub.add_parser("watch", help="print other members' new versions and edits as they happen")
     w.add_argument("--every", type=float, default=15)
     w.add_argument("--once", action="store_true", help=argparse.SUPPRESS)
     w.set_defaults(fn=cmd_watch)

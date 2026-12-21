@@ -82,12 +82,18 @@ text = open(os.path.join(B, "Song.RPP")).read()
 check('FILE "Audio/big take.wav"' in text and TMP not in text, "absolute media path became project-relative")
 check(not os.path.exists(os.path.join(B, "render.mp3")), "unreferenced files stay local")
 
-run("bob", "lock", B)
-run("alice", "lock", A, ok=False)
+run("bob", "editing", B)
+r = run("alice", "editing", rpp)
+check([e["name"] for e in r["editing"]] == ["Bob"], "no lock: both can be editing, and each sees the other")
+r = run("alice", "status", rpp)
+check(r["mine_editing"] is True and [e["name"] for e in r["editing"]] == ["Bob"], "status: who else edits, and me")
+run("alice", "editing", rpp, "--done")
 open(os.path.join(B, "Audio", "c.wav"), "wb").write(os.urandom(5000))
 open(os.path.join(B, "Song.RPP"), "w").write(text.replace('FILE "Audio/a.wav"', 'FILE "Audio/c.wav"'))
 r = run("bob", "commit", B, "-m", "swap a for c")
 check(r["n"] == 2 and r["uploaded"] == 2, "v2 uploads only the new RPP and c.wav")
+r = run("alice", "status", rpp)
+check(r["editing"] == [], "publishing clears Bob's editing hint")
 
 open(rpp, "a").write("# alice's unsynced edit\n")
 r = run("alice", "commit", rpp, "-m", "stale", ok=False)
@@ -98,7 +104,8 @@ check(r["n"] == 2 and r["backup"] and os.path.exists(os.path.join(r["backup"], "
 check(not os.path.exists(os.path.join(A, "Audio", "a.wav")), "a.wav (dropped in v2, unchanged locally) deleted")
 check(sha(os.path.join(A, "Audio", "c.wav")) == sha(os.path.join(B, "Audio", "c.wav")), "c.wav arrived")
 r = run("alice", "status", rpp)
-check(r["base"] == 2 and r["head"] == 2 and r["changed"] == [] and r["lock"] is None, "clean status after pull")
+check(r["base"] == 2 and r["head"] == 2 and r["changed"] == [] and r["editing"] == [] and r["mine_editing"] is False,
+      "clean status after pull")
 
 # resume: leave half a file as .part and pull again
 os.remove(os.path.join(A, "Audio", "big take.wav"))
@@ -115,28 +122,35 @@ w = subprocess.Popen([sys.executable, "-m", "reaper_mcp.cli", "sync", "--json", 
 first = w.stdout.readline()
 open(rpp, "a").write("# alice v3\n")
 run("alice", "commit", rpp, "-m", "alice v3")
-r = run("bob", "lock", B, ok=False)
-check("pull before" in r["error"], "Bob can't take the lock while behind")
 run("bob", "pull", B)
-run("bob", "lock", B)
+run("bob", "editing", B)
 events = [json.loads(x) for x in w.communicate(timeout=30)[0].splitlines() if x.strip()]
 print("  watch:", events)
 check({"kind": "version", "song": SONG, "n": 3, "by": "Alice", "message": "alice v3"} in events, "watch reports Alice's v3 to Bob")
-check(not any(e.get("by") == "Bob" for e in events), "watch doesn't report Bob's own lock")
+check(not any(e.get("by") == "Bob" for e in events), "watch doesn't report Bob's own editing")
 
-# fork: Bob holds the lock, Alice's edit goes out as a new song instead
+# race: both edit v3, Bob publishes first; Alice's publish is a conflict and goes out as a new song instead
 open(rpp, "a").write("# alice's idea\n")
+open(os.path.join(B, "Song.RPP"), "a").write("# bob v4\n")
+run("bob", "commit", B, "-m", "bob v4")
 r = run("alice", "commit", rpp, "-m", "idea", ok=False)
-check(r.get("conflict") and r["lock"]["name"] == "Bob", "commit while Bob edits is a conflict naming Bob")
+check(r.get("conflict") and r["head"] == 4 and r["by"] == "Bob", "the later publish is a conflict naming Bob")
+sys.path.insert(0, REPO)
+os.environ["HIBIKI_SYNC_CONFIG"] = os.path.join(TMP, "alice", ".config", "reaper-mcp", "sync.json")
+from reaper_mcp import sync as S  # noqa: E402
+cli = S.Client(S.load_config())
+man = cli.req("GET", cli.song_path(SONG) + "/versions/3")
+r = cli.req("POST", cli.song_path(SONG) + "/versions", body={"base": 3, "message": "late", "files": man["files"]})
+check(r.get("status") == 409 and r.get("head") == 4 and r.get("by") == "Bob",
+      "a publish that loses the race mid-upload is refused with who won (the CLI turns it into a conflict)")
 r = run("alice", "fork", rpp, "--song", SONG + " alt", "-m", "idea")
-check(r["n"] == 1 and r["lock"] is None, "fork commits v1 of the new song and releases its lock")
+check(r["n"] == 1, "fork publishes v1 of the new song")
 r = run("alice", "status", rpp)
 check(r["song"] == SONG + " alt" and r["base"] == 1 and r["changed"] == [], "Alice's folder now follows the new song")
 r = run("alice", "fork", rpp, "--song", SONG, ok=False)
 check("already exists" in r["error"], "fork refuses an existing song name")
 r = run("alice", "status", rpp)
 check(r["song"] == SONG + " alt", "a refused fork leaves the binding alone")
-run("bob", "lock", B, "--release")
 
 # share-as-new never takes over an existing song; open reuses a copy or clones into ~/Documents/Hibiki Songs
 C = os.path.join(TMP, "alice", "other")
@@ -153,7 +167,7 @@ check(ts == sorted(ts, reverse=True) and r["songs"][0]["song"] == SONG + " alt",
 r = run("bob", "open", SONG)
 check(r["rpp"] == os.path.join(B, "Song.RPP") or r["rpp"].endswith("Song.RPP"), "open answers a project file")
 first = r["rpp"]
-check(os.path.join(TMP, "bob", "Documents", "Hibiki Songs") in first and r.get("n") == 3, "open clones into Hibiki Songs")
+check(os.path.join(TMP, "bob", "Documents", "Hibiki Songs") in first and r.get("n") == 4, "open clones into Hibiki Songs")
 r = run("bob", "open", SONG)
 check(r["rpp"] == first and r["cloned"] is False, "open again reuses that copy")
 

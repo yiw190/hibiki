@@ -1,5 +1,6 @@
 // Hibiki Sync: band project sharing on top of the Live room's members.
-// The Room DO owns locks and the version list (single-threaded, so "base + 1" commits are atomic);
+// The Room DO owns the version list (single-threaded, so "base + 1" commits are atomic: whoever publishes first
+// wins, the other gets a 409) and who has unpublished changes (a hint for the others, never a lock);
 // file bytes go straight from the Worker into R2, content-addressed by SHA-256, one copy per room.
 
 const SONG_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$/;
@@ -26,9 +27,9 @@ export function syncSchema(sql) {
       song TEXT NOT NULL, n INTEGER NOT NULL, parent INTEGER NOT NULL, member_id TEXT NOT NULL,
       name TEXT NOT NULL, ts INTEGER NOT NULL, message TEXT NOT NULL, bytes INTEGER NOT NULL,
       manifest TEXT NOT NULL, PRIMARY KEY (song, n));
-    CREATE TABLE IF NOT EXISTS sync_locks (
-      song TEXT PRIMARY KEY, member_id TEXT NOT NULL, name TEXT NOT NULL, since INTEGER NOT NULL,
-      note TEXT NOT NULL DEFAULT '');
+    CREATE TABLE IF NOT EXISTS sync_editing (
+      song TEXT NOT NULL, member_id TEXT NOT NULL, name TEXT NOT NULL, since INTEGER NOT NULL,
+      base INTEGER NOT NULL, PRIMARY KEY (song, member_id));
   `);
 }
 
@@ -53,7 +54,7 @@ function checkFiles(files) {
   return null;
 }
 
-const lockInfo = (l) => (l ? { memberId: l.member_id, name: l.name, since: l.since, note: l.note } : null);
+const editInfo = (e) => ({ memberId: e.member_id, name: e.name, since: e.since, base: e.base });
 
 // --- inside the Room DO -------------------------------------------------------------------
 
@@ -62,9 +63,8 @@ function head(room, song) {
   return r && r.n != null ? r.n : 0;
 }
 
-function getLock(room, song) {
-  const [l] = room.rows("SELECT * FROM sync_locks WHERE song = ?", song);
-  return l || null;
+function editing(room, song) {
+  return room.rows("SELECT * FROM sync_editing WHERE song = ? ORDER BY since", song).map(editInfo);
 }
 
 // path: "sync/..." with the leading "/sync/" removed; me: the authenticated member row
@@ -92,9 +92,12 @@ export async function syncDO(room, req, url, path, me, roomName, now) {
       SELECT v.song, v.n AS head, v.ts, v.name, v.message FROM sync_versions v
       JOIN (SELECT song, MAX(n) AS n FROM sync_versions GROUP BY song) m ON m.song = v.song AND m.n = v.n
       ORDER BY v.ts DESC`);
-    const locks = new Map(room.rows("SELECT * FROM sync_locks").map((l) => [l.song, l]));
-    for (const l of locks.keys()) if (!songs.some((s) => s.song === l)) songs.push({ song: l, head: 0 });
-    return json(songs.map((s) => ({ ...s, lock: lockInfo(locks.get(s.song)) })));
+    const ed = new Map();
+    for (const e of room.rows("SELECT * FROM sync_editing ORDER BY since")) {
+      if (!ed.has(e.song)) ed.set(e.song, []);
+      ed.get(e.song).push(editInfo(e));
+    }
+    return json(songs.map((s) => ({ ...s, editing: ed.get(s.song) || [] })));
   }
 
   const song = p[1];
@@ -106,7 +109,7 @@ export async function syncDO(room, req, url, path, me, roomName, now) {
       "SELECT n, parent, name, member_id AS memberId, ts, message, bytes FROM sync_versions WHERE song = ? ORDER BY n DESC LIMIT ?",
       song, limit,
     );
-    return json({ song, head: head(room, song), lock: lockInfo(getLock(room, song)), versions });
+    return json({ song, head: head(room, song), editing: editing(room, song), versions });
   }
 
   if (p[2] === "versions" && p.length === 4 && req.method === "GET") {
@@ -116,25 +119,22 @@ export async function syncDO(room, req, url, path, me, roomName, now) {
     return new Response(v.manifest, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
   }
 
-  if (p[2] === "lock" && p.length === 3) {
-    const b = req.method === "GET" ? {} : await req.json().catch(() => ({}));
-    const cur = getLock(room, song);
-    if (req.method === "GET") return json({ lock: lockInfo(cur) });
+  // "I have unpublished changes since <since>, started from v<base>" (POST) / "not any more" (DELETE)
+  if (p[2] === "editing" && p.length === 3) {
     if (req.method === "POST") {
-      if (cur && cur.member_id !== me.id && !b.force)
-        return json({ error: `locked by ${cur.name}`, lock: lockInfo(cur) }, 409);
-      const note = String(b.note || "").slice(0, 200);
+      const b = await req.json().catch(() => ({}));
+      if (!Number.isSafeInteger(b.base) || b.base < 0) return json({ error: "base required" }, 400);
+      const [cur] = room.rows("SELECT since FROM sync_editing WHERE song = ? AND member_id = ?", song, me.id);
       room.sql.exec(
-        "INSERT OR REPLACE INTO sync_locks (song, member_id, name, since, note) VALUES (?, ?, ?, ?, ?)",
-        song, me.id, me.name, cur && cur.member_id === me.id ? cur.since : now, note,
+        "INSERT OR REPLACE INTO sync_editing (song, member_id, name, since, base) VALUES (?, ?, ?, ?, ?)",
+        song, me.id, me.name, cur ? cur.since : now, b.base,
       );
-      return json({ lock: lockInfo(getLock(room, song)), tookFrom: cur && cur.member_id !== me.id ? lockInfo(cur) : null });
+      if (!cur) room.broadcast({ t: "sync-editing", song, by: me.name });
+      return json({ editing: editing(room, song) });
     }
     if (req.method === "DELETE") {
-      if (!cur) return json({ lock: null });
-      if (cur.member_id !== me.id && !b.force) return json({ error: `locked by ${cur.name}`, lock: lockInfo(cur) }, 409);
-      room.sql.exec("DELETE FROM sync_locks WHERE song = ?", song);
-      return json({ lock: null });
+      room.sql.exec("DELETE FROM sync_editing WHERE song = ? AND member_id = ?", song, me.id);
+      return json({ editing: editing(room, song) });
     }
   }
 
@@ -151,9 +151,10 @@ export async function syncDO(room, req, url, path, me, roomName, now) {
 
     // no awaits from here to the INSERT: the DO runs this as one atomic step
     const h = head(room, song);
-    if (b.base !== h) return json({ error: `version ${h} exists; you started from ${b.base}. Pull first.`, head: h }, 409);
-    const cur = getLock(room, song);
-    if (cur && cur.member_id !== me.id) return json({ error: `locked by ${cur.name}`, lock: lockInfo(cur) }, 409);
+    if (b.base !== h) {
+      const [last] = room.rows("SELECT name FROM sync_versions WHERE song = ? AND n = ?", song, h);
+      return json({ error: `version ${h} exists; you started from ${b.base}. Pull first.`, head: h, by: last && last.name }, 409);
+    }
     const hashes = [...new Set(Object.values(b.files).map((f) => f.sha256))];
     const have = new Set();
     for (let i = 0; i < hashes.length; i += 100) {
@@ -173,12 +174,12 @@ export async function syncDO(room, req, url, path, me, roomName, now) {
       "INSERT INTO sync_versions (song, n, parent, member_id, name, ts, message, bytes, manifest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       song, n, h, me.id, me.name, now, message, bytes, manifest,
     );
-    if (b.release) room.sql.exec("DELETE FROM sync_locks WHERE song = ? AND member_id = ?", song, me.id);
+    room.sql.exec("DELETE FROM sync_editing WHERE song = ? AND member_id = ?", song, me.id);
     if (room.env.SYNC) await room.env.SYNC.put(versionKey(roomName, song, n), manifest, {
       httpMetadata: { contentType: "application/json" },
     });
     room.broadcast({ t: "sync", song, n, by: me.name, message });
-    return json({ n, ts: now, lock: lockInfo(getLock(room, song)) });
+    return json({ n, ts: now, editing: editing(room, song) });
   }
 
   return json({ error: "not found" }, 404);

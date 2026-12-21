@@ -31,18 +31,21 @@ API (bearer `ADMIN_KEY`): `POST /api/admin/rooms/<room>/invites`, `GET …/invit
 
 The room's members also share REAPER projects (`hibiki sync`, the panel's Sync chip). Files live in the R2 bucket
 `hibiki-sync` (binding `SYNC`) under `<room>/blobs/<sha256>`, one copy per room; the Room DO keeps the version list and
-the lock, so a commit only lands as `base + 1` (two people committing from v13: one gets v14, the other is told to pull).
+who has unpublished changes. There is no lock: a publish only lands as `base + 1`, so whoever publishes first wins (two
+people publishing from v13: one gets v14, the other gets a conflict).
 
 - `PUT /api/rooms/<room>/sync/blobs/<sha256>` (≤ 95 MB; R2 checks the hash), multipart above that:
   `POST …/blobs/<sha>/mpu` → `PUT …/mpu/<uploadId>/<part>` → `POST …/mpu/<uploadId>/complete`. `GET` supports `Range`.
 - `POST …/sync/blobs/missing {hashes}`, `GET …/sync/songs`, `GET …/sync/songs/<song>`, `GET …/versions/<n|head>`,
-  `POST|DELETE …/lock {force}`, `POST …/versions {base, message, files, meta, release}`.
-- Workflow (one straight history per song, one editor at a time, so no branches): the panel pulls a shared project
-  that is behind and untouched, takes the lock on the first edit, and commit releases it. When someone else shared a
-  newer version or holds the lock, `commit` answers `{conflict, head, base, lock, by, changed}` and the panel offers
-  "drop mine" (pull; local files go to `.hibiki/backup`) or "save as new song" (`hibiki sync fork <rpp> --song NAME`).
+  `POST|DELETE …/songs/<song>/editing {base}`, `POST …/versions {base, message, files, meta}` (409 `{head, by}` when
+  `base` isn't the latest; a version clears its author's editing row).
+- Workflow (one straight history per song, no branches): saving stays local; the panel's first change marks
+  "<name> is editing" for the others (a hint, never a lock) and Publish uploads a version. Nothing is pulled into an open
+  project by itself: Get (or opening an older copy from the song list) pulls. When someone published first, `commit`
+  answers `{conflict, head, base, by, changed}` (also when it happens mid-upload) and the panel offers "get theirs"
+  (pull; local files go to `.hibiki/backup`) or "keep mine as a new song" (`hibiki sync fork <rpp> --song NAME`).
 - Notifications: the agent gateway polls `GET …/sync/songs` every 15 s, shows a desktop notification for other
-  members' new versions and locks, and serves them to the panel at `GET /api/hibiki/sync?after=<seq>`
+  members' new versions and edits, and serves them to the panel at `GET /api/hibiki/sync?after=<seq>`
   (`hibiki sync watch` prints the same events).
 - Tests: `python3 scripts/sync_e2e.py http://127.0.0.1:8799 devkey` against `wrangler dev` (two members, 70 MB
-  multipart, stale-base rejection as a conflict, backup on pull, resumed download, watch events, fork).
+  multipart, no lock (both edit, first publish wins, a lost race mid-upload is a conflict), backup on pull, resumed download, watch events, fork).
