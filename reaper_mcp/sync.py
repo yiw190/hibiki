@@ -230,6 +230,30 @@ def need_bound(state):
         raise SyncError("this project isn't bound to a song yet: `hibiki sync bind <project.RPP> --song NAME`")
 
 
+def band_of(cfg: dict) -> str:
+    return cfg["url"].rstrip("/") + "/" + cfg["room"]
+
+
+def same_band(cli: Client, cfg: dict, root: str, state: dict) -> bool:
+    """Is this bound project a song of the band we're signed in to? Projects bound before the band was recorded
+    are adopted unless the server's song is behind them (then it's another band's song of the same name)."""
+    if state.get("band"):
+        return state["band"] == band_of(cfg)
+    info = ok(cli.req("GET", cli.song_path(state["song"]) + "?limit=1"))
+    if info["head"] < state.get("base", 0):
+        return False
+    state["band"] = band_of(cfg)
+    write_state(root, state)
+    return True
+
+
+def need_band(cli, cfg, root, state):
+    if not same_band(cli, cfg, root, state):
+        where = state.get("band") or "another band"
+        raise SyncError(f"this project belongs to {where}, and you're signed in to {band_of(cfg)}: sign in to that "
+                        "band, or share the project with this one as a new song")
+
+
 def write_state(root, state):
     save_json(os.path.join(root, STATE), state)
 
@@ -435,11 +459,15 @@ def cmd_bind(a):
     root, state = find_project(a.project)
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$", a.song):
         raise SyncError("song names: letters, digits, space, _ . - (max 64)")
-    cli = Client(load_config())
+    cfg = load_config()
+    cli = Client(cfg)
     info = ok(cli.req("GET", cli.song_path(a.song)))
     if a.new and info["head"]:
         raise SyncError(f"the band already has a song called {a.song!r}: pick another name")
-    state.update(song=a.song, base=state.get("base", 0) if state.get("song") == a.song else 0)
+    same = state.get("song") == a.song and state.get("band") in (None, band_of(cfg))
+    state.update(song=a.song, base=state.get("base", 0) if same else 0, band=band_of(cfg))
+    if not same:
+        state["files"] = {}
     state.setdefault("snapshot", {})
     write_state(root, state)
     msg = f"bound {state['rpp']} to song {a.song!r} (server has v{info['head']})"
@@ -461,10 +489,15 @@ def cmd_status(a):
               "editing": others(s.get("editing"), cfg.get("id"))}
              for s in ok(cli.req("GET", "/songs"))]
     songs.sort(key=lambda s: -s["ts"])  # most recently touched first: a new version or someone starting to edit
-    if not state.get("song"):
-        out(a, {"joined": True, "bound": False, "name": cfg.get("name"), "room": cfg.get("room"),
-                "server": cfg.get("url"), "username": cfg.get("username"), "songs": songs},
-            "not bound: `hibiki sync bind <project.RPP> --song NAME`")
+    other = state.get("song") and not same_band(cli, cfg, root, state)
+    if not state.get("song") or other:
+        data = {"joined": True, "bound": False, "name": cfg.get("name"), "room": cfg.get("room"),
+                "server": cfg.get("url"), "username": cfg.get("username"), "songs": songs}
+        if other:
+            data.update(other_band=state.get("band") or "", other_song=state["song"])
+        out(a, data, f"this project is {state['song']!r} of {state.get('band') or 'another band'}, not of "
+            f"{band_of(cfg)}: share it here as a new song (`hibiki sync bind <project.RPP> --new --song NAME`)"
+            if other else "not bound: `hibiki sync bind <project.RPP> --song NAME`")
         return 0
     info = ok(cli.req("GET", cli.song_path(state["song"]) + "?limit=10"))
     changed = changed_paths(root, state.get("snapshot", {})) if state.get("snapshot") else None
@@ -495,6 +528,7 @@ def cmd_editing(a):
     need_bound(state)
     cfg = load_config()
     cli = Client(cfg)
+    need_band(cli, cfg, root, state)
     path = cli.song_path(state["song"]) + "/editing"
     r = ok(cli.req("DELETE", path) if a.done else cli.req("POST", path, body={"base": state.get("base", 0)}))
     data = {"editing": others(r.get("editing"), cfg.get("id"))}
@@ -516,6 +550,7 @@ def cmd_commit(a):
     need_bound(state)
     cfg = load_config()
     cli = Client(cfg)
+    need_band(cli, cfg, root, state)
     song = state["song"]
     info = ok(cli.req("GET", cli.song_path(song) + "?limit=1"))
     base = state.get("base", 0)
@@ -554,7 +589,7 @@ def cmd_commit(a):
     if isinstance(r, dict) and r.get("status") == 409 and "head" in r:  # published while we were uploading
         raise conflict(root, state, r["head"], r.get("by"))
     ok(r)
-    state.update(base=r["n"], files=manifest, snapshot=local_snapshot(root, files))
+    state.update(base=r["n"], files=manifest, snapshot=local_snapshot(root, files), band=band_of(cfg))
     write_state(root, state)
     out(a, {"n": r["n"], "uploaded": len(seen), "bytes": sent, "files": len(files)},
         f"published v{r['n']}: {len(files)} files, uploaded {len(seen)} ({sent / 1e6:.1f} MB)")
@@ -565,7 +600,9 @@ def cmd_pull(a):
     log = log_fn(a)
     root, state = find_project(a.project)
     need_bound(state)
-    cli = Client(load_config())
+    cfg = load_config()
+    cli = Client(cfg)
+    need_band(cli, cfg, root, state)
     song = state["song"]
     ver = "head" if a.version is None else str(a.version)
     man = ok(cli.req("GET", cli.song_path(song) + "/versions/" + ver))
@@ -623,7 +660,7 @@ def cmd_pull(a):
     for rel in to_delete:
         os.remove(os.path.join(root, *rel.split("/")))
 
-    state.update(base=man["n"], files=new, rpp=rpp)
+    state.update(base=man["n"], files=new, rpp=rpp, band=band_of(cfg))
     state["snapshot"] = local_snapshot(root, new)
     write_state(root, state)
     if a.version is None:  # at the latest with no changes of our own left: no longer editing
@@ -636,7 +673,8 @@ def cmd_pull(a):
 
 
 def cmd_clone(a):
-    cli = Client(load_config())
+    cfg = load_config()
+    cli = Client(cfg)
     man = ok(cli.req("GET", cli.song_path(a.song) + "/versions/head"))
     root = os.path.abspath(os.path.expanduser(a.dir))
     if os.path.exists(root) and os.listdir(root):
@@ -645,7 +683,7 @@ def cmd_clone(a):
     rpp = (man.get("meta") or {}).get("rpp")
     if not rpp:
         raise SyncError("that version has no project file")
-    write_state(root, {"rpp": rpp, "song": a.song, "base": 0, "files": {}, "snapshot": {}})
+    write_state(root, {"rpp": rpp, "song": a.song, "base": 0, "files": {}, "snapshot": {}, "band": band_of(cfg)})
     a.project, a.version = root, None
     return cmd_pull(a)
 
@@ -657,13 +695,15 @@ def cmd_open(a):
     """The folder for a band song: an existing copy of it is reused as is (the panel pulls it if it's behind and
     untouched), otherwise the song is cloned into a new folder under ~/Documents/Hibiki Songs."""
     base = os.path.join(os.path.abspath(os.path.expanduser(a.dir or SONGS_DIR)), a.song)
+    band = band_of(load_config())
     for i in range(1, 100):
         root = base if i == 1 else f"{base} {i}"
         st = os.path.join(root, STATE)
         if os.path.exists(st):
             with open(st, encoding="utf-8") as f:
                 state = json.load(f)
-            if state.get("song") == a.song and os.path.exists(os.path.join(root, state.get("rpp", ""))):
+            if (state.get("song") == a.song and state.get("band") == band
+                    and os.path.exists(os.path.join(root, state.get("rpp", "")))):
                 out(a, {"rpp": os.path.join(root, state["rpp"]), "cloned": False}, os.path.join(root, state["rpp"]))
                 return 0
         if not os.path.exists(root) or not os.listdir(root):
@@ -694,12 +734,13 @@ def cmd_fork(a):
     root, state = find_project(a.project)
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$", a.song):
         raise SyncError("song names: letters, digits, space, _ . - (max 64)")
-    cli = Client(load_config())
+    cfg = load_config()
+    cli = Client(cfg)
     info = ok(cli.req("GET", cli.song_path(a.song) + "?limit=1"))
     if info["head"]:
         raise SyncError(f"a song called {a.song!r} already exists: pick another name")
     before = dict(state)
-    state.update(song=a.song, base=0, files={})
+    state.update(song=a.song, base=0, files={}, band=band_of(cfg))
     write_state(root, state)
     a.allow_empty = True
     try:

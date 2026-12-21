@@ -1839,6 +1839,21 @@ def test_sync_logout():
           "status" in sync_cmds(p)[-1] and bs.SY.st is None and bs.SY.note == "Signed out", bs.SY.note)
 
 
+def test_sync_other_band():
+    if OS_NAME.startswith("Win"):
+        return
+    p, proj = sync_panel()
+    bs = p.m.bandsync
+    _status(p, bound=False, room="new-band", server="https://sync.example.com", other_band="https://sync.example.com/old",
+            other_song="Panel Test", songs=[])
+    p.lua.execute("TEXTS = {}; OLD_TC = RET.TextColored; RET.TextColored = function(_, c, t) TEXTS[#TEXTS + 1] = t; OLD_TC() end")
+    _click(p, "##none")
+    p.lua.execute("RET.TextColored = OLD_TC")
+    texts = [str(t) for t in p.lua_list(p.lua.globals().TEXTS)]
+    check("sync: a project of another band says so and offers to share it here",
+          bs.title() == "Share this project" and any('"Panel Test" of sync.example.com/old' in t for t in texts), texts)
+
+
 def test_sync_error_shown():
     if OS_NAME.startswith("Win"):
         return

@@ -206,6 +206,35 @@ check(os.path.join(TMP, "bob", "Documents", "Hibiki Songs") in first and r.get("
 r = run("bob", "open", SONG)
 check(r["rpp"] == first and r["cloned"] is False, "open again reuses that copy")
 
+# a project remembers its band: signed in to another band, it isn't passed off as that band's song
+ROOM2 = ROOM + "-b"
+code, c2 = http("POST", f"/api/admin/rooms/{ROOM2}/accounts", {"username": "alice2", "name": "Alice"}, KEY)
+cfgp = os.path.join(TMP, "alice", ".config", "reaper-mcp", "sync.json")
+saved = open(cfgp).read()
+run("alice", "login", BASE + "/" + ROOM2, "--user", "alice2", stdin=c2["password"] + "\n")
+r = run("alice", "status", rpp)
+check(r["bound"] is False and r["other_band"].endswith("/" + ROOM) and r["other_song"] == SONG + " alt",
+      "after switching bands the project shows as another band's song")
+check("belongs to" in run("alice", "commit", rpp, "-m", "x", ok=False)["error"]
+      and "belongs to" in run("alice", "pull", rpp, ok=False)["error"], "publish / get refuse another band's song")
+run("alice", "bind", rpp, "--new", "--song", SONG)
+r = run("alice", "commit", rpp, "-m", "in the other band")
+check(r["n"] == 1, "shared with the new band: v1 of its own song (same name, other band)")
+stp = os.path.join(A, ".hibiki", "sync.json")
+st = json.load(open(stp))
+st.pop("band")
+st["base"] = 4
+json.dump(st, open(stp, "w"))
+r = run("alice", "status", rpp)
+check(r["bound"] is False and r["other_band"] == "", "an old binding (no band) ahead of this band's song: another band's")
+st["base"] = 1
+json.dump(st, open(stp, "w"))
+r = run("alice", "status", rpp)
+check(r["bound"] is True and json.load(open(stp))["band"].endswith("/" + ROOM2), "an old binding that fits is adopted")
+open(cfgp, "w").write(saved)
+r = run("alice", "status", rpp)
+check(r["bound"] is False and r["other_band"].endswith("/" + ROOM2), "and back in the first band it's the other band's")
+
 # admin side: the songs overview, a second device, password reset and removal
 songs = admin("songs", method="GET")
 check(any(s["song"] == SONG and s["head"] >= 4 for s in songs), "the admin panel's songs list")

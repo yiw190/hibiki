@@ -449,7 +449,14 @@ local function share_box(K, st, off)
   K.box('sync_share', K.col, function(w, x0)
     local lw = 62
     ImGui.PushTextWrapPos(ctx, x0 + w - ImGui.GetWindowPos(ctx))
-    ImGui.TextColored(ctx, K.dim, 'Only on this computer. Set it up, then Submit shares it with the band as a new song.')
+    if type(st.other_band) == 'string' then
+      local from = st.other_band ~= '' and st.other_band:gsub('^https?://', '') or 'another band'
+      ImGui.TextColored(ctx, K.bad, ('This project is "%s" of %s, not of the band you are signed in to.')
+        :format(tostring(st.other_song or ''), from))
+      ImGui.TextColored(ctx, K.dim, 'Sign in to that band to keep working on it, or Submit shares it with this band as a new song.')
+    else
+      ImGui.TextColored(ctx, K.dim, 'Only on this computer. Set it up, then Submit shares it with the band as a new song.')
+    end
     ImGui.PopTextWrapPos(ctx)
     K.label('Song', x0, lw)
     SY.song = input(K, '##syncsong', 'Letters, digits, space, _ . -', SY.song, w - lw)
