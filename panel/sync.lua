@@ -39,10 +39,27 @@ local function age(ms)
   return os.date('%b %d', math.floor(ms / 1000))
 end
 
+local LONG = { commit = true, fork = true, pull = true, open = true } -- they move files: progress bar
+local function read_prog() -- the CLI's --progress file, at most five times a second
+  if not (LONG[SY.busy] and SY.pfile) or now() - (SY.prog_at or 0) < 0.2 then return end
+  SY.prog_at = now()
+  local f = io.open(SY.pfile, 'rb')
+  if not f then return end
+  local p = P.decode(f:read('*a') or '')
+  f:close()
+  if type(p) == 'table' and type(p.total) == 'number' and type(p.done) == 'number' then SY.prog = p end
+end
 local function run(what, args, cb)
   SY.busy, SY.busy_at = what, now()
   if what ~= 'status' then SY.err = nil end -- a refresh after a failed pull/commit keeps its message
-  P.cli('sync', 'sync --json ' .. args, function(code, out)
+  local pre = ''
+  SY.prog, SY.prog_at = nil, 0
+  if LONG[what] then
+    SY.pfile = (P.DIR or '') .. 'sync_progress.json'
+    os.remove(SY.pfile)
+    pre = '--progress ' .. P.q(SY.pfile) .. ' '
+  end
+  P.cli('sync', 'sync --json ' .. pre .. args, function(code, out)
     if SY.busy ~= what then return end -- timed out (M.tick) or superseded
     SY.busy = nil
     local r = P.decode((out or ''):match('([^\r\n]+)[\r\n]*$') or '')
@@ -282,11 +299,23 @@ function M.chip()
   local dl = ImGui.GetWindowDrawList(ctx)
   if ImGui.IsItemHovered(ctx) or SY.view then ImGui.DrawList_AddRectFilled(dl, x1, y1, x1 + w, y1 + h, C.btn_hover, 3) end
   draw_cloud(dl, x1 + (w - 17) / 2, y1 + h / 2, shared and C.ok or C.muted)
-  if M.attention() then -- something to act on: a newer version, someone else editing, a conflict
+  local moving = LONG[SY.busy]
+  if moving then read_prog() end
+  if moving then -- files on the way: a small spinning ring at the corner, also with the window closed
+    local a0 = (now() * 6) % (2 * math.pi)
+    for i = 0, 5 do
+      local a = a0 + i * math.pi / 4
+      ImGui.DrawList_AddCircleFilled(dl, x1 + w - 5 + math.cos(a) * 3.5, y1 + 5 + math.sin(a) * 3.5, 1.1 + i * 0.12, C.ok)
+    end
+  elseif M.attention() then -- something to act on: a newer version, someone else editing, a conflict
     ImGui.DrawList_AddCircleFilled(dl, x1 + w - 5, y1 + 5, 3.5, C.danger)
   end
   if clicked then M.toggle() end
-  if ImGui.IsItemHovered(ctx) then
+  if ImGui.IsItemHovered(ctx) and moving then
+    local p = SY.prog
+    P.show_tip(p and (p.total or 0) > 0 and ('Uploading / downloading: %d%%'):format(math.floor(100 * p.done / p.total))
+      or 'Working on the band sync…')
+  elseif ImGui.IsItemHovered(ctx) then
     local tip = st and st.joined == false and 'Not connected to a band server: click to connect'
       or 'Local project (only on this computer): click to share it with the band'
     if shared then
@@ -536,10 +565,39 @@ local function account_box(K, st, off)
   end)
 end
 
+local VERB = { commit = 'Publishing', fork = 'Publishing', pull = 'Getting the new version', open = 'Downloading',
+  bind = 'Preparing', login = 'Connecting', logout = 'Signing out', editing = 'Telling the band' }
+local function mb(n) return n < 10e6 and ('%.1f MB'):format(n / 1e6) or ('%.0f MB'):format(n / 1e6) end
+
+-- what a running job is doing: a spinner while it prepares, then a bar with bytes and files moved
+local function progress_line(K)
+  read_prog()
+  local p, t = SY.prog, now() - (SY.busy_at or now())
+  local verb = VERB[SY.busy] or tostring(SY.busy):gsub('^%l', string.upper)
+  if p and p.total > 0 and p.done < p.total then
+    ImGui.ProgressBar(ctx, p.done / p.total, -1, 0, ('%s · %s of %s · %d / %d files'):format(verb, mb(p.done), mb(p.total),
+      tonumber(p.files_done) or 0, tonumber(p.files) or 0))
+    return
+  end
+  local x, y = ImGui.GetCursorScreenPos(ctx)
+  local r, lh = 6, ImGui.GetTextLineHeight(ctx)
+  local dl = ImGui.GetWindowDrawList(ctx)
+  for i = 0, 7 do -- eight dots chasing round a circle
+    local a = (i / 8) * 2 * math.pi
+    local fade = ((i - math.floor(t * 10)) % 8) / 8
+    ImGui.DrawList_AddCircleFilled(dl, x + r + math.cos(a) * r, y + lh / 2 + math.sin(a) * r, 1.6,
+      (K.dim & 0xFFFFFF00) | math.floor(0x30 + 0xCF * fade))
+  end
+  ImGui.Dummy(ctx, 2 * r + 6, lh)
+  ImGui.SameLine(ctx, 0, 4)
+  local what = p and p.total > 0 and (verb == 'Publishing' and 'Saving the version' or 'Finishing') or verb
+  ImGui.TextColored(ctx, K.dim, ('%s… %ds'):format(what, math.floor(t)))
+end
+
 function M.body(K)
   if not SY.busy and now() - SY.at > OPEN_EVERY then refresh() end
   local st = SY.st
-  local off = SY.busy ~= nil
+  local off = SY.busy ~= nil and SY.busy ~= 'status' -- a background re-check never blocks a click: the click wins
   if not project() then
     ImGui.TextColored(ctx, K.dim, 'Save the project first')
   elseif not st then
@@ -557,7 +615,7 @@ function M.body(K)
   end
   if st and st.joined then account_box(K, st, off) end
   ImGui.PushTextWrapPos(ctx, 0)
-  if SY.busy and SY.busy ~= 'status' then ImGui.TextColored(ctx, K.dim, SY.busy:gsub('^%l', string.upper) .. '…') end
+  if SY.busy and SY.busy ~= 'status' then progress_line(K) end
   if SY.err then ImGui.TextColored(ctx, K.bad, SY.err) end
   if SY.note and not SY.err then ImGui.TextColored(ctx, K.good, SY.note) end
   ImGui.PopTextWrapPos(ctx)

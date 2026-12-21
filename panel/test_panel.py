@@ -1692,7 +1692,7 @@ def test_sync_share_open_and_popup_place():
     bs.body(p.m.band_kit(None, 20, 360))
     p.lua.execute("RET.BeginChild, RET.InvisibleButton = nil, nil")
     cmds = sync_cmds(p)
-    check("sync: Open asks the CLI for the song's folder", "sync --json open 'Band Song'" in cmds[-1], cmds[-1:])
+    check("sync: Open asks the CLI for the song's folder", " open 'Band Song'" in cmds[-1] and "sync --json " in cmds[-1], cmds[-1:])
     sync_answer(p, cmds[-1], {"rpp": str(other / "Band.RPP"), "cloned": False})
     check("sync: the song opens in a new tab", p.lua_list(p.lua.globals().CMD_IDS) == [40859]
           and p.lua_list(p.lua.globals().OPENED)[-1] == "noprompt:" + str(other / "Band.RPP"),
@@ -1852,6 +1852,29 @@ def test_sync_other_band():
     texts = [str(t) for t in p.lua_list(p.lua.globals().TEXTS)]
     check("sync: a project of another band says so and offers to share it here",
           bs.title() == "Share this project" and any('"Panel Test" of sync.example.com/old' in t for t in texts), texts)
+
+
+def test_sync_progress():
+    if OS_NAME.startswith("Win"):
+        return
+    p, proj = sync_panel()
+    bs = p.m.bandsync
+    _status(p, head=4, base=4, changed=["Song.RPP"])
+    bs.SY.busy = "status"  # a background re-check is running: the click must still go through
+    _click(p, "##lb_sync_commit")
+    cmd = sync_cmds(p)[-1]
+    pf = re.search(r"--progress '([^']+)'", cmd)
+    check("sync progress: a background re-check doesn't swallow Publish; it asks the CLI for progress",
+          " commit " in cmd and pf and bs.SY.busy == "commit", cmd)
+    Path(pf.group(1)).write_text(json.dumps({"phase": "upload", "done": 40_000_000, "total": 100_000_000,
+                                             "files_done": 3, "files": 12}))
+    p.lua.execute("BARS = {}; OLD_PB = RET.ProgressBar; RET.ProgressBar = function(_, f, w, h, o) BARS[#BARS + 1] = {f, o} end")
+    bs.SY.prog_at = -1e9
+    _click(p, "##none")
+    p.lua.execute("RET.ProgressBar = OLD_PB")
+    bars = p.lua_list(p.lua.globals().BARS)
+    check("sync progress: a bar with bytes and files", bars and abs(bars[-1][1] - 0.4) < 1e-9
+          and "40 MB of 100 MB" in bars[-1][2] and "3 / 12 files" in bars[-1][2], [list(b.values()) for b in bars])
 
 
 def test_sync_error_shown():

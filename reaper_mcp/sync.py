@@ -15,11 +15,14 @@ import os
 import re
 import shutil
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, FIRST_EXCEPTION, wait
 
+WORKERS = 4  # files moved at once: one HTTPS stream rarely fills an uplink (measured 9.5 MB/s alone, 14.5 with 4)
 PART = 32 * 1024 * 1024  # upload part / single PUT ceiling (server allows 95 MB; smaller = cheaper retries)
 CONFIG = os.environ.get("HIBIKI_SYNC_CONFIG") or os.path.join(os.path.expanduser("~"), ".config", "reaper-mcp", "sync.json")
 STATE_DIR = ".hibiki"
@@ -260,21 +263,68 @@ def write_state(root, state):
 
 # ---------------------------------------------------------------- transfer
 
-def upload(cli: Client, root: str, rel: str, f: dict, norm_rpp: bytes | None, log):
+class Progress:
+    """Bytes moved so far, for the panel's progress bar: {phase, done, total, files_done, files} as JSON in a file,
+    replaced atomically, at most five times a second."""
+
+    def __init__(self, path, phase, total, files):
+        self.path, self.phase, self.total, self.files = path, phase, total, files
+        self.done = self.files_done = 0
+        self.at = 0.0
+        self.lock = threading.Lock()
+        self.write(True)
+
+    def add(self, n=0, file_done=False):
+        with self.lock:
+            self.done = min(self.total, self.done + n)
+            self.files_done += 1 if file_done else 0
+            self.write(file_done)
+
+    def write(self, force=False):
+        if not self.path or (not force and time.time() - self.at < 0.2):
+            return
+        self.at = time.time()
+        try:
+            save_json(self.path, {"phase": self.phase, "done": self.done, "total": self.total,
+                                  "files_done": self.files_done, "files": self.files})
+        except OSError:
+            pass
+
+
+def run_parallel(jobs):
+    """Run the callables WORKERS at a time; the first error stops the ones not started yet and is raised."""
+    if not jobs:
+        return
+    with ThreadPoolExecutor(max_workers=WORKERS) as ex:
+        futs = [ex.submit(j) for j in jobs]
+        done, rest = wait(futs, return_when=FIRST_EXCEPTION)
+        for f in rest:
+            f.cancel()
+        for f in futs:
+            if f.done() and not f.cancelled() and f.exception():
+                raise f.exception()
+
+
+def upload(cli: Client, root: str, rel: str, f: dict, norm_rpp: bytes | None, log, tick=lambda n: None):
     h = f["sha256"]
     if norm_rpp is not None:
         def put():
             return cli.req("PUT", f"/blobs/{h}", data=norm_rpp, headers={"content-length": str(len(norm_rpp))})
-        return ok(retry(put, f"upload {rel}"))
+        r = ok(retry(put, f"upload {rel}"))
+        tick(len(norm_rpp))
+        return r
     full = os.path.join(root, *rel.split("/"))
     size = f["size"]
     if size <= PART:
         with open(full, "rb") as fh:
             data = fh.read()
-        return ok(retry(lambda: cli.req("PUT", f"/blobs/{h}", data=data, headers={"content-length": str(len(data))}, timeout=600),
-                        f"upload {rel}"))
+        r = ok(retry(lambda: cli.req("PUT", f"/blobs/{h}", data=data, headers={"content-length": str(len(data))}, timeout=600),
+                     f"upload {rel}"))
+        tick(len(data))
+        return r
     r = ok(retry(lambda: cli.req("POST", f"/blobs/{h}/mpu", body={}), f"start upload {rel}"))
     if r.get("existed"):
+        tick(size)
         return r
     uid = urllib.parse.quote(r["uploadId"], safe="")
     parts = []
@@ -290,6 +340,7 @@ def upload(cli: Client, root: str, rel: str, f: dict, norm_rpp: bytes | None, lo
                 p = ok(retry(lambda: cli.req("PUT", f"/blobs/{h}/mpu/{uid}/{n}", data=chunk,
                                              headers={"content-length": str(len(chunk))}, timeout=600), f"upload {rel} part {n}"))
                 parts.append({"partNumber": p["partNumber"], "etag": p["etag"]})
+                tick(len(chunk))
         return ok(retry(lambda: cli.req("POST", f"/blobs/{h}/mpu/{uid}/complete", body={"parts": parts}), f"finish {rel}"))
     except Exception:
         try:
@@ -299,10 +350,17 @@ def upload(cli: Client, root: str, rel: str, f: dict, norm_rpp: bytes | None, lo
         raise
 
 
-def download(cli: Client, h: str, size: int, dest: str):
+def download(cli: Client, h: str, size: int, dest: str, tick=lambda n: None):
     """Fetch blob h into dest (resumes a .part file, verifies the hash, then renames into place)."""
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     part = dest + ".part"
+    counted = 0
+
+    def at(pos):  # report bytes on disk once each, also across retries
+        nonlocal counted
+        if pos > counted:
+            tick(pos - counted)
+            counted = pos
     for attempt in range(4):
         have = os.path.getsize(part) if os.path.exists(part) else 0
         if have > size:
@@ -313,6 +371,7 @@ def download(cli: Client, h: str, size: int, dest: str):
             with open(part, "rb") as fh:
                 for b in iter(lambda: fh.read(1 << 20), b""):
                     hasher.update(b)
+        at(have)
         try:
             if have < size:
                 hdr = {"range": f"bytes={have}-"} if have else {}
@@ -321,10 +380,14 @@ def download(cli: Client, h: str, size: int, dest: str):
                     raise SyncError(f"download {h[:12]}: {resp.get('error')}")
                 if status == 200 and have:
                     have, hasher = 0, hashlib.sha256()
+                at(have)
+                pos = have
                 with resp, open(part, "ab" if have else "wb") as out:
                     for b in iter(lambda: resp.read(1 << 20), b""):
                         out.write(b)
                         hasher.update(b)
+                        pos += len(b)
+                        at(pos)
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
             if attempt == 3:
                 raise
@@ -565,16 +628,21 @@ def cmd_commit(a):
         raise SyncError("the project uses files that aren't on disk: " + "; ".join(missing[:10]))
     want = ok(cli.req("POST", "/blobs/missing", body={"hashes": sorted({f['sha256'] for f in files.values()})}))["missing"]
     todo = [(rel, f) for rel, f in files.items() if f["sha256"] in set(want)]
-    seen = set()
-    total = sum(f["size"] for _, f in todo)
-    sent = 0
-    for i, (rel, f) in enumerate(todo, 1):
-        if f["sha256"] in seen:
-            continue
-        seen.add(f["sha256"])
-        log(f"upload {i}/{len(todo)} {rel} ({f['size'] / 1e6:.1f} MB)")
-        upload(cli, root, rel, f, norm if rel == state["rpp"] else None, log)
-        sent += f["size"]
+    seen, uniq = set(), []
+    for rel, f in todo:
+        if f["sha256"] not in seen:
+            seen.add(f["sha256"])
+            uniq.append((rel, f))
+    sent = sum(f["size"] for _, f in uniq)
+    prog = Progress(a.progress, "upload", sent, len(uniq))
+
+    def job(i, rel, f):
+        def go():
+            log(f"upload {i}/{len(uniq)} {rel} ({f['size'] / 1e6:.1f} MB)")
+            upload(cli, root, rel, f, norm if rel == state["rpp"] else None, log, prog.add)
+            prog.add(file_done=True)
+        return go
+    run_parallel([job(i, rel, f) for i, (rel, f) in enumerate(uniq, 1)])
     manifest = {rel: {"sha256": f["sha256"], "size": f["size"]} for rel, f in files.items()}
     if manifest == state.get("files") and not a.allow_empty:
         raise SyncError(f"nothing changed since v{base}")
@@ -647,7 +715,8 @@ def cmd_pull(a):
     for rel, s in snap.items():
         have.setdefault(s["sha256"], rel)
     total = sum(f["size"] for _, f in to_get)
-    for i, (rel, f) in enumerate(to_get, 1):
+    fetch = []
+    for rel, f in to_get:
         dest = os.path.join(root, *rel.split("/"))
         src = have.get(f["sha256"])
         srcp = os.path.join(root, *src.split("/")) if src else None
@@ -655,8 +724,16 @@ def cmd_pull(a):
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             shutil.copy2(srcp, dest)
             continue
-        log(f"download {i}/{len(to_get)} {rel} ({f['size'] / 1e6:.1f} MB)")
-        download(cli, f["sha256"], f["size"], dest)
+        fetch.append((rel, f, dest))
+    prog = Progress(getattr(a, "progress", None), "download", sum(f["size"] for _, f, _ in fetch), len(fetch))
+
+    def job(i, rel, f, dest):
+        def go():
+            log(f"download {i}/{len(fetch)} {rel} ({f['size'] / 1e6:.1f} MB)")
+            download(cli, f["sha256"], f["size"], dest, prog.add)
+            prog.add(file_done=True)
+        return go
+    run_parallel([job(i, *x) for i, x in enumerate(fetch, 1)])
     for rel in to_delete:
         os.remove(os.path.join(root, *rel.split("/")))
 
@@ -793,6 +870,7 @@ def parser():
     ap = argparse.ArgumentParser(prog="hibiki sync", description="share a REAPER project with your band")
     ap.add_argument("--json", action="store_true", help="machine-readable output (for the panel)")
     ap.add_argument("-v", "--verbose", action="store_true", help="progress on stderr even with --json")
+    ap.add_argument("--progress", metavar="FILE", help="keep upload / download progress in this JSON file (for the panel)")
     sub = ap.add_subparsers(dest="cmd")
     lg = sub.add_parser("login", help="sign in with the band address, username and password from your admin")
     lg.add_argument("server", help="band address, e.g. https://<server>/<band>")

@@ -106,13 +106,21 @@ open(os.path.join(A, "Song.RPP-bak"), "w").write("junk")
 open(os.path.join(A, "render.mp3"), "w").write("not part of the project")
 
 run("alice", "bind", rpp, "--song", SONG)
-r = run("alice", "commit", rpp, "-m", "first")
+pg = os.path.join(TMP, "progress.json")
+r = run("alice", "--progress", pg, "commit", rpp, "-m", "first")
 check(r["n"] == 1 and r["files"] == 3, "v1 has the RPP + 2 media files (no backups/renders)")
+pr = json.load(open(pg))
+check(pr["phase"] == "upload" and pr["done"] == pr["total"] == r["bytes"] and pr["files_done"] == pr["files"] == 3,
+      "the progress file ends at every byte and file sent (4 files at once)")
 run("alice", "commit", rpp, "-m", "again", ok=False)
 
 B = os.path.join(TMP, "bob", "proj")
-r = run("bob", "clone", SONG, B)
+pg2 = os.path.join(TMP, "progress2.json")
+r = run("bob", "--progress", pg2, "clone", SONG, B)
 check(sha(os.path.join(B, "Audio", "big take.wav")) == sha(big), "70 MB multipart file arrives intact")
+pr = json.load(open(pg2))
+check(pr["phase"] == "download" and pr["done"] == pr["total"] == r["bytes"] and pr["files_done"] == pr["files"] == 3,
+      "download progress ends at every byte and file")
 text = open(os.path.join(B, "Song.RPP")).read()
 check('FILE "Audio/big take.wav"' in text and TMP not in text, "absolute media path became project-relative")
 check(not os.path.exists(os.path.join(B, "render.mp3")), "unreferenced files stay local")
