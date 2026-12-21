@@ -496,6 +496,20 @@ def check_brain_seed_upgrade(brain, tmp):
         "# Shipped\n- [one] One v2\n  wrapped.\n- [two] My wording of two.\nmy own note line\n- [four] Four v2.\n")
     r = brain.upgrade(u, pkg)
     ok["upgrade twice: nothing changes"] = r["updated"] == r["added"] == [] and open(copy, encoding="utf-8").read() == text
+    ship("# Shipped v3\n- [one] One v2\n  wrapped.\n- [two] Two v2.\n- [three] Three v2.\n")
+    r = brain.upgrade(u, pkg)
+    ok["upgrade: a retired unmodified default is removed"] = r["removed"] == ["four"] and open(
+        copy, encoding="utf-8").read() == text.replace("- [four] Four v2.\n", "")
+    ship("# Shipped v2\n- [one] One v2\n  wrapped.\n- [two] Two v2.\n- [three] Three v2.\n- [four] Four v2.\n")
+    r = brain.upgrade(u, pkg)
+    ok["upgrade: a retired id shipped again comes back"] = r["added"] == ["four"] and open(copy, encoding="utf-8").read() == text
+    ship("# Shipped v3\n- [one] One v2\n  wrapped.\n- [three] Three v2.\n")
+    r = brain.upgrade(u, pkg)
+    ok["upgrade: a retired default the user reworded stays"] = r["removed"] == ["four"] and "My wording of two." in open(
+        copy, encoding="utf-8").read()
+    ship("# Shipped v2\n- [one] One v2\n  wrapped.\n- [two] Two v2.\n- [three] Three v2.\n- [four] Four v2.\n")
+    brain.upgrade(u, pkg)
+    text = open(copy, encoding="utf-8").read()
     brain.reset(["two"], u, pkg)
     text = open(copy, encoding="utf-8").read()
     ok["reset <id>: shipped text back in place"] = "- [two] Two v2.\nmy own note line" in text

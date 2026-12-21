@@ -10,6 +10,7 @@ package file in, per rule id, against .defaults-state.json (the text last shippe
   modified                            -> kept
   deleted (known id, gone from copy)  -> stays deleted
   new id                              -> appended
+  retired (gone from the package)     -> removed if unmodified, else kept as the user's
 Lines without an id are the user's and never touched. `reset` puts the shipped text back.
 
 defaults.md: one rule per bullet, `- [id] text`, indented lines continue it. rules.md (free text) also understands
@@ -181,10 +182,10 @@ def _splice(user: str, pkg: str, ids_: list, state: dict) -> str:
 def upgrade(d=None, package=None) -> dict:
     """Merge a (new) package defaults.md into the user's copy; see the module doc. Run by `hibiki setup`."""
     if seed(d, package):
-        return {"seeded": True, "updated": [], "added": [], "kept": []}
+        return {"seeded": True, "updated": [], "added": [], "kept": [], "removed": []}
     pkg, path = _package(package), defaults_file(d)
     if not pkg or not path.exists():
-        return {"seeded": False, "updated": [], "added": [], "kept": []}
+        return {"seeded": False, "updated": [], "added": [], "kept": [], "removed": []}
     user, state = _read(path), _load_state(d)
     have = {b["id"]: b["text"] for b in blocks(user)}
     updated, added, kept = [], [], []
@@ -200,10 +201,17 @@ def upgrade(d=None, package=None) -> dict:
         elif i not in state:
             added.append(i)
         state[i] = _sha(new)  # the text last shipped, whatever the user did with it
-    if updated or added:
+    shipped = {pb["id"] for pb in blocks(pkg)}
+    removed = [b for b in blocks(user) if b["id"] not in shipped and b["id"] in state and state[b["id"]] == _sha(b["text"])]
+    for b in removed:
+        del state[b["id"]]
+    if updated or added or removed:
+        if removed:
+            gone = {n for b in removed for n in range(b["start"], b["end"])}
+            user = "\n".join(ln for n, ln in enumerate(user.splitlines()) if n not in gone) + "\n"
         _write(path, _splice(user, pkg, updated + added, state))
     _save_state(d, state)
-    return {"seeded": False, "updated": updated, "added": added, "kept": kept}
+    return {"seeded": False, "updated": updated, "added": added, "kept": kept, "removed": [b["id"] for b in removed]}
 
 
 def reset(rule_ids=None, d=None, package=None) -> list:

@@ -1811,10 +1811,10 @@ def install_brain() -> None:
         return
     if r["seeded"]:
         say("  agent rules: %s created" % brain.defaults_file())
-    elif r["updated"] or r["added"]:
-        say("  agent rules: %s%s%s" % ("updated " + ", ".join(r["updated"]) if r["updated"] else "",
-                                       "; " if r["updated"] and r["added"] else "",
-                                       "added " + ", ".join(r["added"]) if r["added"] else ""))
+    elif r["updated"] or r["added"] or r.get("removed"):
+        say("  agent rules: " + "; ".join(w + " " + ", ".join(r[k]) for k, w in
+                                          (("updated", "updated"), ("added", "added"), ("removed", "removed retired"))
+                                          if r.get(k)))
     else:
         say("  agent rules: up to date")
     if r["kept"]:
