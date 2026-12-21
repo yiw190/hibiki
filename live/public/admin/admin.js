@@ -114,7 +114,12 @@ async function enter() {
 $("roomInput").value = S.room;
 $("gateForm").onsubmit = (ev) => {
   ev.preventDefault();
-  S.room = $("roomInput").value.trim();
+  const room = $("roomInput").value.trim();
+  if (!/^[a-z0-9-]{1,32}$/.test(room)) {
+    $("gateMsg").textContent = "Band name: lowercase letters, digits and - only (e.g. my-band).";
+    return;
+  }
+  S.room = room;
   S.key = $("keyInput").value;
   sessionStorage.setItem("hibiki.room", S.room);
   sessionStorage.setItem("hibiki.key", S.key);
