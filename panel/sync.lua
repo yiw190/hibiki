@@ -243,13 +243,20 @@ end
 
 ---------------------------------------------------------------- chip + popup
 -- the project's place at a glance: one cloud button next to the agent field, green for a band (synced) project,
--- grey for a local one. Grey opens the Band window on "share this project", green on everything about the song
+-- grey for a local one, a red dot when something needs you. Grey opens the share setup, green the song's info
 local function draw_cloud(dl, x, cy, col)
   ImGui.DrawList_AddCircleFilled(dl, x + 4, cy + 1.5, 3, col)
   ImGui.DrawList_AddCircleFilled(dl, x + 8.5, cy - 1, 4.5, col)
   ImGui.DrawList_AddCircleFilled(dl, x + 13, cy + 1.5, 3, col)
   ImGui.DrawList_AddRectFilled(dl, x + 4, cy + 1, x + 13, cy + 4.5, col)
 end
+
+function M.attention()
+  local st = SY.st
+  return st and st.bound and (SY.conflict or behind(st) or (st.lock and not mine(st))) and true or false
+end
+
+function M.title() return SY.st and SY.st.bound and 'Band' or 'Share this project' end
 
 function M.chip()
   local st = SY.st
@@ -261,6 +268,9 @@ function M.chip()
   local dl = ImGui.GetWindowDrawList(ctx)
   if ImGui.IsItemHovered(ctx) or SY.view then ImGui.DrawList_AddRectFilled(dl, x1, y1, x1 + w, y1 + h, C.btn_hover, 3) end
   draw_cloud(dl, x1 + (w - 17) / 2, y1 + h / 2, shared and C.ok or C.muted)
+  if M.attention() then -- something to act on: a newer version, someone else editing, a conflict
+    ImGui.DrawList_AddCircleFilled(dl, x1 + w - 5, y1 + 5, 3.5, C.danger)
+  end
   if clicked then
     SY.view = not SY.view -- the Band window beside the panel, open until closed (a popup closed on every click)
     if SY.view then refresh() end
@@ -337,18 +347,7 @@ local function this_song(st, off)
     line('You have the latest version.', C.value)
     P.wrapped('Just start working: the band sees that you\'re editing.', C.muted)
   end
-  if FZ and ImGui.CollapsingHeader(ctx, 'Plugins everyone has') then
-    local list = FZ.project_plugins()
-    if #list == 0 then line('Only stock plugins in this project', C.muted) end
-    local changed = false
-    local set = FZ.shared_list(0)
-    for _, x in ipairs(list) do
-      local _, on = ImGui.Checkbox(ctx, x.name .. (x.have and '' or '  (not installed here)') .. '##syncsh' .. x.name, x.shared)
-      if on ~= nil and on ~= x.shared then set[x.name] = on or nil; changed = true end
-    end
-    if changed then FZ.set_shared(0, set) end
-    ImGui.TextDisabled(ctx, 'Unticked: their tracks are committed frozen')
-  end
+  if FZ and ImGui.CollapsingHeader(ctx, 'Plugins everyone has') then M.plugin_rules() end
   if type(st.versions) == 'table' and #st.versions > 0 and ImGui.CollapsingHeader(ctx, 'History') then
     for _, v in ipairs(st.versions) do
       line(('Version %d  %s  %s'):format(v.n, tostring(v.name), age(v.ts)), v.n == st.base and C.value or C.muted)
@@ -361,10 +360,33 @@ local function this_song(st, off)
 end
 
 -- a project only on this computer: share it under a new name
+-- which plugins the whole band has: unticked ones are frozen to audio in every commit (the one sync rule so far)
+function M.plugin_rules()
+  local list = FZ.project_plugins()
+  if #list == 0 then line('Only stock plugins in this project', C.muted) end
+  local changed = false
+  local set = FZ.shared_list(0)
+  for _, x in ipairs(list) do
+    local _, on = ImGui.Checkbox(ctx, x.name .. (x.have and '' or '  (not installed here)') .. '##syncsh' .. x.name, x.shared)
+    if on ~= nil and on ~= x.shared then set[x.name] = on or nil; changed = true end
+  end
+  if changed then FZ.set_shared(0, set) end
+  ImGui.TextDisabled(ctx, 'Unticked: those tracks go to the band frozen as audio')
+end
+
+-- a project only on this computer: set it up, then Submit shares it as a new band song
 local function share(st, off)
-  line('This project is only on this computer.', C.muted)
-  SY.song = field('##syncsong', 'Song name (letters, digits, space, _ . -)', SY.song)
-  if P.primary('Share as new song') and not off and SY.song ~= '' then
+  line('This project is only on this computer. Set it up, then submit to share it with the band.', C.muted)
+  ImGui.Dummy(ctx, 0, 4)
+  ImGui.TextDisabled(ctx, 'Song name')
+  SY.song = field('##syncsong', 'Letters, digits, space, _ . -', SY.song)
+  if FZ then
+    ImGui.Dummy(ctx, 0, 4)
+    ImGui.TextDisabled(ctx, 'Plugins everyone in the band has')
+    M.plugin_rules()
+  end
+  ImGui.Dummy(ctx, 0, 6)
+  if P.primary('Submit') and not off and SY.song ~= '' then
     run('bind', 'bind ' .. P.q(project()) .. ' --new --song ' .. P.q(clean(SY.song)), function(r)
       if r.error then return end
       SY.proj = project()
@@ -385,7 +407,7 @@ local function song_list(st, off)
   SY.page = math.max(1, math.min(SY.page or 1, pages))
   ImGui.Dummy(ctx, 0, 6)
   ImGui.Separator(ctx)
-  ImGui.TextDisabled(ctx, (st.bound and 'Other band songs' or 'Band songs') .. ' · last changed first')
+  ImGui.TextDisabled(ctx, (st.bound and 'Other band songs' or 'Or open a band song') .. ' · last changed first')
   for i = (SY.page - 1) * PAGE + 1, math.min(#list, SY.page * PAGE) do
     local x = list[i]
     local who = type(x.lock) == 'table' and x.lock.name and (tostring(x.lock.name) .. ' editing')

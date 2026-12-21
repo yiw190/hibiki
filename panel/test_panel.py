@@ -1710,17 +1710,18 @@ def test_sync_share_open_and_popup_place():
                                                 {"song": "Other", "head": 1, "by": "Ann", "ts": 0,
                                                  "lock": {"memberId": "m2", "name": "Ann", "since": 0}}]})
     p.lua.execute("UI = {}; RET.BeginChild = function() return true end;"
-                  "RET.Button = function(_, l) return l == 'Share as new song' end")
+                  "RET.Button = function(_, l) return l == 'Submit' end")
     bs.body()
     p.lua.execute("RET.BeginChild, RET.Button = nil, nil")
-    check("sync: the chip opens the Band window (not a popup)", bs.SY.view is True)
+    check("sync: the grey cloud opens the share setup window (not a popup)",
+          bs.SY.view is True and bs.title() == "Share this project")
     texts = [u.args[2] for u in p.lua_list(p.lua.globals().UI) if u.name in ("Text", "TextColored") and u.args.n >= 2]
     check("sync view: a local project lists the band's songs, last changed first",
           "Band Song" in texts and "Other" in texts and texts.index("Band Song") < texts.index("Other"), texts)
     cmds = sync_cmds(p)
     check("sync: Share binds under a new name only", ("bind '%s' --new --song 'Song'" % proj) in cmds[-1], cmds[-1:])
     sync_answer(p, cmds[-1], {"song": "Song", "head": 0, "base": 0})
-    check("sync: and commits version 1 right away", ("commit '%s'" % proj) in sync_cmds(p)[-1], sync_cmds(p)[-1:])
+    check("sync: Submit binds and commits version 1", ("commit '%s'" % proj) in sync_cmds(p)[-1], sync_cmds(p)[-1:])
     sync_answer(p, sync_cmds(p)[-1], {"n": 1, "uploaded": 1, "bytes": 1, "files": 1, "lock": None})
     sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Song", "base": 1, "head": 1, "lock": None,
                                       "changed": [], "versions": [], "me": "m1", "name": "Yitian",
@@ -1770,9 +1771,16 @@ def test_sync_local_or_band_chip():
     texts, band_col = drawn()
     check("sync chip: a band project's cloud is another colour (green), still no text",
           texts == [] and len(band_col) == 1 and band_col != local_col, (texts, band_col, local_col))
+    check("sync chip: no dot while nothing needs you", len(band_col) == 1)
     _status(p, head=5, changed=["Song.RPP"])
     _, col = drawn()
-    check("sync chip: green whatever the band state", col == band_col)
+    check("sync chip: still green, plus a red dot when a newer version is out", band_col < col and len(col) == 2, col)
+    _status(p, lock={"memberId": "m2", "name": "Bob", "since": 0})
+    _, col = drawn()
+    check("sync chip: the dot also shows someone else editing", len(col) == 2, col)
+    _status(p, lock={"memberId": "m1", "name": "Yitian", "since": 0})
+    _, col = drawn()
+    check("sync chip: my own editing is no notification", col == band_col, col)
     check("sync chip: green is the theme's ok colour", list(band_col)[0] in (0x3FB950FF, 0x1A7F37FF), hex(list(band_col)[0]))
 
 

@@ -1995,7 +1995,8 @@ local function band_window()
   local at = S.panel_rect and { S.panel_rect[1], S.panel_rect[2] } -- left of the panel, flush with its top
   if at then ImGui.SetNextWindowPos(ctx, at[1], at[2], ImGui.Cond_Appearing, 1, 0) end
   ImGui.SetNextWindowSizeConstraints(ctx, W, 0, W, 720)
-  local visible, open = ImGui.Begin(ctx, 'Band###hibiki_band', true,
+  local title = bandsync.title()
+  local visible, open = ImGui.Begin(ctx, title .. '###hibiki_band', true,
     ImGui.WindowFlags_NoCollapse | ImGui.WindowFlags_AlwaysAutoResize | ImGui.WindowFlags_NoTitleBar
     | (ImGui.WindowFlags_NoDocking or 0))
   if visible then
@@ -2011,7 +2012,7 @@ local function band_window()
       ImGui.SetCursorScreenPos(ctx, wx + 8, wy + th / 2 - 6)
       if ImGui.InvisibleButton(ctx, '##band_close', 12, 12) then open = false end
       ImGui.PushFont(ctx, F.bold, FONT_SIZE)
-      local t = 'Band'
+      local t = title
       local tw = ImGui.CalcTextSize(ctx, t)
       ImGui.DrawList_AddText(dl, wx + (ww - tw) / 2, wy + (th - ImGui.GetTextLineHeight(ctx)) / 2, C.win_text, t)
       ImGui.PopFont(ctx)
