@@ -1977,30 +1977,111 @@ end
 
 -- Agent settings pops out as a real window in the style of REAPER's Routing window: small type, two columns of
 -- grey group boxes with labelled rows, white fields, light buttons, LED toggles
--- the Band window (panel/sync.lua): a separate window beside the panel like Agent settings, same title bar
+-- the Agent settings look, shared by every window beside the panel: "-  Title  -" sections, grey group boxes,
+-- label rows, light buttons, checkboxes. dl/fh: the window's draw list and frame height, LW: the label column
+local function win_kit(dl, fh, LW)
+  S.boxh = S.boxh or {}
+  local function section(title, w)
+    local t = '-  ' .. title .. '  -'
+    local x = ImGui.GetCursorPosX(ctx)
+    ImGui.SetCursorPosX(ctx, x + (w - ImGui.CalcTextSize(ctx, t)) / 2)
+    ImGui.Text(ctx, t)
+  end
+  -- grey group box; its height is last frame's measured content, so it sits behind the rows without a splitter
+  local function box(key, w, body)
+    local x, y = ImGui.GetCursorScreenPos(ctx)
+    local h = S.boxh[key] or (fh + 12)
+    ImGui.DrawList_AddRectFilled(dl, x, y, x + w, y + h, C.win_box, 1)
+    ImGui.DrawList_AddRect(dl, x, y, x + w, y + h, C.win_line, 1)
+    ImGui.SetCursorScreenPos(ctx, x + 5, y + 5)
+    ImGui.BeginGroup(ctx)
+    body(w - 10, x + 5)
+    ImGui.EndGroup(ctx)
+    local _, y2 = ImGui.GetItemRectMax(ctx)
+    S.boxh[key] = y2 - y + 5
+    ImGui.SetCursorScreenPos(ctx, x, y + S.boxh[key] + 6)
+    ImGui.Dummy(ctx, w, 0)
+  end
+  local function label(t, x0, lw)
+    ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
+    ImGui.AlignTextToFramePadding(ctx)
+    ImGui.Text(ctx, t)
+    ImGui.SameLine(ctx, 0, 0)
+    ImGui.SetCursorScreenPos(ctx, x0 + (lw or LW), select(2, ImGui.GetCursorScreenPos(ctx)))
+  end
+  local function light_btn(id, text, w, on, off)
+    local clicked = ImGui.InvisibleButton(ctx, '##lb_' .. id, w, fh)
+    local x1, y1 = ImGui.GetItemRectMin(ctx)
+    local face = off and C.win_box or (on and C.win_sel
+      or (ImGui.IsItemActive(ctx) and C.win_sel or (ImGui.IsItemHovered(ctx) and 0xFFFFFFFF or C.win_btn)))
+    ImGui.DrawList_AddRectFilled(dl, x1, y1, x1 + w, y1 + fh, face, 3)
+    ImGui.DrawList_AddRect(dl, x1, y1, x1 + w, y1 + fh, on and C.marker or C.win_line, 3)
+    local tw = ImGui.CalcTextSize(ctx, text)
+    ImGui.DrawList_AddText(dl, x1 + (w - tw) / 2, y1 + (fh - ImGui.GetTextLineHeight(ctx)) / 2,
+      off and shade(C.win_text, 0x60) or C.win_text, text)
+    return clicked and not off
+  end
+  local function checkbox(id, text, on, w)
+    local cx, cy = ImGui.GetCursorScreenPos(ctx)
+    local hit = ImGui.InvisibleButton(ctx, '##cb_' .. id, w, fh)
+    local bx, by = cx + 1, cy + (fh - 13) / 2
+    ImGui.DrawList_AddRectFilled(dl, bx, by, bx + 13, by + 13, 0xFFFFFFFF, 2)
+    ImGui.DrawList_AddRect(dl, bx, by, bx + 13, by + 13, C.win_line, 2)
+    if on then
+      ImGui.DrawList_AddLine(dl, bx + 3, by + 6.5, bx + 5.5, by + 9.5, C.win_text, 1.8)
+      ImGui.DrawList_AddLine(dl, bx + 5.5, by + 9.5, bx + 10, by + 3.5, C.win_text, 1.8)
+    end
+    ImGui.DrawList_AddText(dl, bx + 20, cy + (fh - ImGui.GetTextLineHeight(ctx)) / 2, C.win_text, text)
+    return hit
+  end
+  return section, box, label, light_btn, checkbox
+end
+
+-- what sync.lua draws its window with: the kit plus the window's text colours
+local function band_kit(dl, fh, col)
+  local section, box, label, light_btn, checkbox = win_kit(dl, fh, 60)
+  return { section = section, box = box, label = label, light_btn = light_btn, checkbox = checkbox, fh = fh,
+    col = col or 360, text = C.win_text, dim = shade(C.win_text, 0x30), good = 0x1A7F37FF, warn = 0x9A6700FF, bad = C.razor }
+end
+
+-- the Band window (panel/sync.lua): a separate window beside the panel, built from the Agent settings kit so the
+-- two look the same (grey window, drawn title bar, "-  Section  -" headings, grey group boxes, light buttons)
 local function band_window()
-  if not (bandsync and bandsync.SY.view) then return end
+  if not bandsync then return end
+  -- other scripts (the agent via MCP) can open it like Agent settings: SetExtState('Hibiki', 'open', 'band')
+  if reaper.GetExtState(EXT, 'open') == 'band' then
+    reaper.DeleteExtState(EXT, 'open', false)
+    if not bandsync.SY.view then bandsync.toggle() end
+  end
+  if not bandsync.SY.view then return end
+  local SMALL, COL = 12, 360
   local cols = {
-    { ImGui.Col_WindowBg, C.win }, { ImGui.Col_Text, C.win_text }, { ImGui.Col_TextDisabled, shade(C.win_text, 0x30) },
+    { ImGui.Col_WindowBg, C.win }, { ImGui.Col_TitleBg, C.win_title }, { ImGui.Col_TitleBgActive, C.win_title },
+    { ImGui.Col_Text, C.win_text }, { ImGui.Col_TextDisabled, shade(C.win_text, 0x30) },
     { ImGui.Col_Border, C.win_line }, { ImGui.Col_Separator, C.win_line },
     { ImGui.Col_FrameBg, C.win_field }, { ImGui.Col_FrameBgHovered, 0xFFFFFFFF }, { ImGui.Col_FrameBgActive, 0xFFFFFFFF },
-    { ImGui.Col_Header, C.win_sel }, { ImGui.Col_HeaderHovered, alpha(C.win_sel, 0xB0) },
+    { ImGui.Col_PopupBg, C.win_field }, { ImGui.Col_Button, C.win_btn }, { ImGui.Col_ButtonHovered, 0xFFFFFFFF },
+    { ImGui.Col_ButtonActive, C.win_sel }, { ImGui.Col_Header, C.win_sel }, { ImGui.Col_HeaderHovered, alpha(C.win_sel, 0xB0) },
     { ImGui.Col_HeaderActive, C.win_sel }, { ImGui.Col_ScrollbarGrab, C.win_line },
   }
   for _, c in ipairs(cols) do ImGui.PushStyleColor(ctx, c[1], c[2]) end
   ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowPadding, 10, 8)
   ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowRounding, 0)
   ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowBorderSize, 1)
-  local W = 380
+  ImGui.PushStyleVar(ctx, ImGui.StyleVar_FrameBorderSize, 1)
+  ImGui.PushStyleVar(ctx, ImGui.StyleVar_FramePadding, 5, 2)
+  ImGui.PushStyleVar(ctx, ImGui.StyleVar_ItemSpacing, 5, 4)
+  ImGui.PushStyleVar(ctx, ImGui.StyleVar_FrameRounding, 3)
+  ImGui.PushFont(ctx, F.reg, SMALL)
   local at = S.panel_rect and { S.panel_rect[1], S.panel_rect[2] } -- left of the panel, flush with its top
   if at then ImGui.SetNextWindowPos(ctx, at[1], at[2], ImGui.Cond_Appearing, 1, 0) end
-  ImGui.SetNextWindowSizeConstraints(ctx, W, 0, W, 720)
   local title = bandsync.title()
   local visible, open = ImGui.Begin(ctx, title .. '###hibiki_band', true,
     ImGui.WindowFlags_NoCollapse | ImGui.WindowFlags_AlwaysAutoResize | ImGui.WindowFlags_NoTitleBar
     | (ImGui.WindowFlags_NoDocking or 0))
   if visible then
     local dl = ImGui.GetWindowDrawList(ctx)
+    local fh = ImGui.GetFrameHeight(ctx)
     do -- title bar like Agent settings: traffic lights (red closes), centred bold title, drag anywhere to move
       local wx, wy = ImGui.GetWindowPos(ctx)
       local ww = ImGui.GetWindowSize(ctx)
@@ -2011,19 +2092,26 @@ local function band_window()
       for i, col in ipairs(lights) do ImGui.DrawList_AddCircleFilled(dl, wx + 8 + 6 + (i - 1) * 20, wy + th / 2, 6, col) end
       ImGui.SetCursorScreenPos(ctx, wx + 8, wy + th / 2 - 6)
       if ImGui.InvisibleButton(ctx, '##band_close', 12, 12) then open = false end
-      ImGui.PushFont(ctx, F.bold, FONT_SIZE)
-      local t = title
-      local tw = ImGui.CalcTextSize(ctx, t)
-      ImGui.DrawList_AddText(dl, wx + (ww - tw) / 2, wy + (th - ImGui.GetTextLineHeight(ctx)) / 2, C.win_text, t)
+      if ImGui.IsItemHovered(ctx) then
+        local cx, cy = wx + 14, wy + th / 2
+        ImGui.DrawList_AddLine(dl, cx - 2.5, cy - 2.5, cx + 2.5, cy + 2.5, 0x4D0000FF, 1.3)
+        ImGui.DrawList_AddLine(dl, cx - 2.5, cy + 2.5, cx + 2.5, cy - 2.5, 0x4D0000FF, 1.3)
+      end
+      ImGui.PushFont(ctx, F.bold, SMALL + 1)
+      local tw = ImGui.CalcTextSize(ctx, title)
+      ImGui.DrawList_AddText(dl, wx + (ww - tw) / 2, wy + (th - ImGui.GetTextLineHeight(ctx)) / 2, C.win_text, title)
       ImGui.PopFont(ctx)
-      ImGui.SetCursorScreenPos(ctx, wx + 10, wy + th + 8)
+      ImGui.SetCursorScreenPos(ctx, wx + 10, wy + th + 6)
     end
-    ImGui.Dummy(ctx, W - 20, 0)
-    bandsync.body()
+    ImGui.BeginGroup(ctx)
+    ImGui.Dummy(ctx, COL, 0)
+    bandsync.body(band_kit(dl, fh, COL))
+    ImGui.EndGroup(ctx)
     if ImGui.IsWindowFocused(ctx, ImGui.FocusedFlags_RootAndChildWindows) and ImGui.IsKeyPressed(ctx, ImGui.Key_Escape) then open = false end
     ImGui.End(ctx)
   end
-  ImGui.PopStyleVar(ctx, 3)
+  ImGui.PopFont(ctx)
+  ImGui.PopStyleVar(ctx, 7)
   ImGui.PopStyleColor(ctx, #cols)
   if open == false then bandsync.SY.view = false end
 end
@@ -2101,60 +2189,7 @@ local function cfg_window()
       ImGui.PopFont(ctx)
       ImGui.SetCursorScreenPos(ctx, wx + 10, wy + th + 6)
     end
-    S.boxh = S.boxh or {}
-    local function section(title, w)
-      local t = '-  ' .. title .. '  -'
-      local x = ImGui.GetCursorPosX(ctx)
-      ImGui.SetCursorPosX(ctx, x + (w - ImGui.CalcTextSize(ctx, t)) / 2)
-      ImGui.Text(ctx, t)
-    end
-    -- grey group box; its height is last frame's measured content, so it sits behind the rows without a splitter
-    local function box(key, w, body)
-      local x, y = ImGui.GetCursorScreenPos(ctx)
-      local h = S.boxh[key] or (fh + 12)
-      ImGui.DrawList_AddRectFilled(dl, x, y, x + w, y + h, C.win_box, 1)
-      ImGui.DrawList_AddRect(dl, x, y, x + w, y + h, C.win_line, 1)
-      ImGui.SetCursorScreenPos(ctx, x + 5, y + 5)
-      ImGui.BeginGroup(ctx)
-      body(w - 10, x + 5)
-      ImGui.EndGroup(ctx)
-      local _, y2 = ImGui.GetItemRectMax(ctx)
-      S.boxh[key] = y2 - y + 5
-      ImGui.SetCursorScreenPos(ctx, x, y + S.boxh[key] + 6)
-      ImGui.Dummy(ctx, w, 0)
-    end
-    local function label(t, x0, lw)
-      ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
-      ImGui.AlignTextToFramePadding(ctx)
-      ImGui.Text(ctx, t)
-      ImGui.SameLine(ctx, 0, 0)
-      ImGui.SetCursorScreenPos(ctx, x0 + (lw or LW), select(2, ImGui.GetCursorScreenPos(ctx)))
-    end
-    local function light_btn(id, text, w, on, off)
-      local clicked = ImGui.InvisibleButton(ctx, '##lb_' .. id, w, fh)
-      local x1, y1 = ImGui.GetItemRectMin(ctx)
-      local face = off and C.win_box or (on and C.win_sel
-        or (ImGui.IsItemActive(ctx) and C.win_sel or (ImGui.IsItemHovered(ctx) and 0xFFFFFFFF or C.win_btn)))
-      ImGui.DrawList_AddRectFilled(dl, x1, y1, x1 + w, y1 + fh, face, 3)
-      ImGui.DrawList_AddRect(dl, x1, y1, x1 + w, y1 + fh, on and C.marker or C.win_line, 3)
-      local tw = ImGui.CalcTextSize(ctx, text)
-      ImGui.DrawList_AddText(dl, x1 + (w - tw) / 2, y1 + (fh - ImGui.GetTextLineHeight(ctx)) / 2,
-        off and shade(C.win_text, 0x60) or C.win_text, text)
-      return clicked and not off
-    end
-    local function checkbox(id, text, on, w)
-      local cx, cy = ImGui.GetCursorScreenPos(ctx)
-      local hit = ImGui.InvisibleButton(ctx, '##cb_' .. id, w, fh)
-      local bx, by = cx + 1, cy + (fh - 13) / 2
-      ImGui.DrawList_AddRectFilled(dl, bx, by, bx + 13, by + 13, 0xFFFFFFFF, 2)
-      ImGui.DrawList_AddRect(dl, bx, by, bx + 13, by + 13, C.win_line, 2)
-      if on then
-        ImGui.DrawList_AddLine(dl, bx + 3, by + 6.5, bx + 5.5, by + 9.5, C.win_text, 1.8)
-        ImGui.DrawList_AddLine(dl, bx + 5.5, by + 9.5, bx + 10, by + 3.5, C.win_text, 1.8)
-      end
-      ImGui.DrawList_AddText(dl, bx + 20, cy + (fh - ImGui.GetTextLineHeight(ctx)) / 2, C.win_text, text)
-      return hit
-    end
+    local section, box, label, light_btn, checkbox = win_kit(dl, fh, LW)
     local function combo(o, key, w)
       local id, cur = cur_of(o)
       local items = opt_items(o)
@@ -3389,7 +3424,7 @@ if HIBIKI_TEST then -- panel/test_panel.py drives the panel from here, without a
     greq_card = greq_card, decode = decode, jstr = jstr, context = CX.context, sel_tick = CX.sel_tick, SEL = CX.SEL,
     ONB = ONB, REC = REC, UPD = UPD, DIR = DIR, q = q, F = F, layout_md = MD.layout_md, md_layout = MD.md_layout,
     draw_log = draw_log, truncate = truncate, frame = frame, refresh_messages = refresh_messages,
-    demo_tick = demo_tick, studio = studio, bandsync = bandsync, card_list = card_list, ATT = ATT,
+    demo_tick = demo_tick, studio = studio, bandsync = bandsync, band_kit = band_kit, card_list = card_list, ATT = ATT,
     model_label = model_label }
 end
 reaper.defer(safe_frame)

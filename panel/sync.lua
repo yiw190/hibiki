@@ -256,6 +256,12 @@ function M.attention()
   return st and st.bound and (SY.conflict or behind(st) or (st.lock and not mine(st))) and true or false
 end
 
+-- the Band / Share window beside the panel, open until closed (a popup closed on every click outside it)
+function M.toggle()
+  SY.view = not SY.view
+  if SY.view then refresh() end
+end
+
 function M.title() return SY.st and SY.st.bound and 'Band' or 'Share this project' end
 
 function M.chip()
@@ -271,10 +277,7 @@ function M.chip()
   if M.attention() then -- something to act on: a newer version, someone else editing, a conflict
     ImGui.DrawList_AddCircleFilled(dl, x1 + w - 5, y1 + 5, 3.5, C.danger)
   end
-  if clicked then
-    SY.view = not SY.view -- the Band window beside the panel, open until closed (a popup closed on every click)
-    if SY.view then refresh() end
-  end
+  if clicked then M.toggle() end
   if ImGui.IsItemHovered(ctx) then
     local tip = 'Local project (only on this computer): click to share it with the band'
     if shared then
@@ -288,116 +291,114 @@ function M.chip()
   end
 end
 
-local function field(id, hint, v)
-  ImGui.SetNextItemWidth(ctx, -1)
-  local _, nv = ImGui.InputTextWithHint(ctx, id, hint, v)
-  return type(nv) == 'string' and nv or v
-end
-
-local function line(text, col)
-  if col then ImGui.TextColored(ctx, col, text) else ImGui.Text(ctx, text) end
-end
-
 local function last_by(st)
   local v = type(st.versions) == 'table' and st.versions[1]
   return type(v) == 'table' and v.name or nil
 end
 
--- a shared project: one sentence about where it stands and the one thing to do next
-local function this_song(st, off)
-  ImGui.Text(ctx, st.song)
-  ImGui.SameLine(ctx)
-  line('version ' .. tostring(st.base or 0), C.muted)
-  ImGui.Spacing(ctx)
-  local lk = st.lock
-  if SY.conflict or (edited(st) and (behind(st) or (lk and not mine(st)))) then
-    if behind(st) then
-      P.wrapped((last_by(st) or 'Someone') .. ' shared version ' .. tostring(st.head) .. ' while you were working.', C.accent)
-    else
-      local who = lk and lk.name or (SY.conflict and SY.conflict.lock and SY.conflict.lock.name) or 'Someone'
-      P.wrapped(tostring(who) .. ' is editing this song, so your changes can\'t go in.', C.accent)
-    end
-    P.wrapped('Keep your changes as a new song, or drop them' .. (behind(st) and (' and get version ' .. tostring(st.head)) or '')
-      .. '.', C.muted)
-    if SY.fork == '' then SY.fork = clean(st.song .. ' ' .. tostring(st.name or 'mine')):sub(1, 64) end
-    SY.fork = field('##syncfork', 'New song name', SY.fork)
-    if P.primary('Keep as new song') and not off and SY.fork ~= '' then commit(true) end
-    ImGui.SameLine(ctx, 0, 6)
-    if P.chip('syncdrop', 'Drop mine', C.muted, false, off) then
-      if behind(st) then pull() else SY.conflict = nil; SY.err = 'Undo your changes (or File > Revert) to drop them' end
-    end
-    if ImGui.IsItemHovered(ctx) then P.show_tip('Your files are copied to .hibiki/backup first') end
-  elseif behind(st) then
-    line((last_by(st) or 'The band') .. ' shared version ' .. tostring(st.head) .. '.')
-    if P.primary('Get version ' .. st.head) and not off then pull() end
-  elseif mine(st) then
-    line('You\'re editing. Commit when you\'re done.', C.value)
-    SY.msg = field('##syncmsg', 'What changed', SY.msg)
-    if P.primary('Commit version ' .. tostring((st.head or 0) + 1)) and not off then commit() end
-    ImGui.SameLine(ctx, 0, 6)
-    if P.chip('syncrel', 'Stop editing', C.muted, false, off) then lock(true) end
-    if ImGui.IsItemHovered(ctx) then P.show_tip('Let others edit again without sharing a version') end
-  elseif lk then
-    line(tostring(lk.name) .. ' is editing (' .. age(lk.since) .. ').', C.accent)
-    P.wrapped('You\'ll get their version when they commit.', C.muted)
-    if P.chip('synctake', 'Take over', C.muted, false, off) then lock(false, true) end
-    if ImGui.IsItemHovered(ctx) then P.show_tip('Only if ' .. tostring(lk.name) .. ' forgot to stop editing: '
-      .. 'their unshared work stays on their computer') end
-  else
-    line('You have the latest version.', C.value)
-    P.wrapped('Just start working: the band sees that you\'re editing.', C.muted)
-  end
-  if FZ and ImGui.CollapsingHeader(ctx, 'Plugins everyone has') then M.plugin_rules() end
-  if type(st.versions) == 'table' and #st.versions > 0 and ImGui.CollapsingHeader(ctx, 'History') then
-    for _, v in ipairs(st.versions) do
-      line(('Version %d  %s  %s'):format(v.n, tostring(v.name), age(v.ts)), v.n == st.base and C.value or C.muted)
-      if v.message and v.message ~= '' then
-        ImGui.SameLine(ctx)
-        ImGui.Text(ctx, P.truncate(v.message, ImGui.GetContentRegionAvail(ctx) - 4))
+-- the window's content, drawn with Hibiki.lua's Agent settings kit (K: section, box, label, light_btn, checkbox, fh,
+-- col = content width, text colours). Grey cloud: join / share setup. Green cloud: everything about the song
+local function btn(K, id, text, on, off)
+  return K.light_btn('sync_' .. id, text, ImGui.CalcTextSize(ctx, text) + 20, on, off)
+end
+
+local function input(K, id, hint, v, w)
+  ImGui.SetNextItemWidth(ctx, w)
+  local _, nv = ImGui.InputTextWithHint(ctx, id, hint, v)
+  return type(nv) == 'string' and nv or v
+end
+
+local function plugins_box(K)
+  K.section('Plugins everyone has', K.col)
+  K.box('sync_plugins', K.col, function(w, x0)
+    local list = FZ.project_plugins()
+    if #list == 0 then ImGui.TextColored(ctx, K.dim, 'Only stock plugins in this project') end
+    local set, changed = FZ.shared_list(0), false
+    for _, x in ipairs(list) do
+      ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
+      if K.checkbox('syncsh' .. x.name, x.name .. (x.have and '' or '  (not installed here)'), x.shared, w) then
+        set[x.name] = (not x.shared) or nil
+        changed = true
       end
     end
-  end
+    if changed then FZ.set_shared(0, set) end
+    ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
+    ImGui.TextColored(ctx, K.dim, 'Unticked: those tracks go to the band frozen as audio')
+  end)
 end
 
--- a project only on this computer: share it under a new name
--- which plugins the whole band has: unticked ones are frozen to audio in every commit (the one sync rule so far)
-function M.plugin_rules()
-  local list = FZ.project_plugins()
-  if #list == 0 then line('Only stock plugins in this project', C.muted) end
-  local changed = false
-  local set = FZ.shared_list(0)
-  for _, x in ipairs(list) do
-    local _, on = ImGui.Checkbox(ctx, x.name .. (x.have and '' or '  (not installed here)') .. '##syncsh' .. x.name, x.shared)
-    if on ~= nil and on ~= x.shared then set[x.name] = on or nil; changed = true end
-  end
-  if changed then FZ.set_shared(0, set) end
-  ImGui.TextDisabled(ctx, 'Unticked: those tracks go to the band frozen as audio')
+local function song_box(K, st, off)
+  local lk = st.lock
+  K.section('Song', K.col)
+  K.box('sync_song', K.col, function(w, x0)
+    local lw = 62
+    K.label('Name', x0, lw); ImGui.Text(ctx, st.song)
+    K.label('Version', x0, lw)
+    ImGui.Text(ctx, tostring(st.base or 0) .. (behind(st) and ('   (band is at ' .. tostring(st.head) .. ')') or ''))
+    local text, col
+    local conflict = SY.conflict or (edited(st) and (behind(st) or (lk and not mine(st))))
+    if conflict then
+      text, col = behind(st) and ((last_by(st) or 'Someone') .. ' shared version ' .. tostring(st.head) .. ' while you worked')
+        or (tostring(lk and lk.name or 'Someone') .. ' is editing: your changes can\'t go in'), K.bad
+    elseif behind(st) then text, col = (last_by(st) or 'The band') .. ' shared version ' .. tostring(st.head), K.warn
+    elseif mine(st) then text, col = 'You are editing', K.good
+    elseif lk then text, col = tostring(lk.name) .. ' is editing (' .. age(lk.since) .. ')', K.warn
+    else text, col = 'Up to date', K.good end
+    K.label('Status', x0, lw)
+    ImGui.PushTextWrapPos(ctx, x0 + w - ImGui.GetWindowPos(ctx))
+    ImGui.TextColored(ctx, col, text)
+    ImGui.PopTextWrapPos(ctx)
+    ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)) + 2)
+    if conflict then
+      if SY.fork == '' then SY.fork = clean(st.song .. ' ' .. tostring(st.name or 'mine')):sub(1, 64) end
+      K.label('New song', x0, lw)
+      SY.fork = input(K, '##syncfork', 'Name for your version', SY.fork, w - lw)
+      ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
+      if btn(K, 'fork', 'Keep mine as new song', true, off or SY.fork == '') then commit(true) end
+      ImGui.SameLine(ctx, 0, 6)
+      if btn(K, 'drop', behind(st) and ('Drop mine, get ' .. tostring(st.head)) or 'Drop mine', false, off) then
+        if behind(st) then pull() else SY.conflict = nil; SY.err = 'Undo your changes (or File > Revert) to drop them' end
+      end
+      if ImGui.IsItemHovered(ctx) then P.show_tip('Your files are copied to .hibiki/backup first') end
+    elseif behind(st) then
+      if btn(K, 'get', 'Get version ' .. tostring(st.head), true, off) then pull() end
+    elseif mine(st) then
+      K.label('Message', x0, lw)
+      SY.msg = input(K, '##syncmsg', 'What changed', SY.msg, w - lw)
+      ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
+      if btn(K, 'commit', 'Commit version ' .. tostring((st.head or 0) + 1), true, off) then commit() end
+      ImGui.SameLine(ctx, 0, 6)
+      if btn(K, 'rel', 'Stop editing', false, off) then lock(true) end
+      if ImGui.IsItemHovered(ctx) then P.show_tip('Let others edit again without sharing a version') end
+    elseif lk then
+      if btn(K, 'take', 'Take over', false, off) then lock(false, true) end
+      if ImGui.IsItemHovered(ctx) then P.show_tip('Only if ' .. tostring(lk.name) .. ' forgot to stop editing: '
+        .. 'their unshared work stays on their computer') end
+    else
+      ImGui.TextColored(ctx, K.dim, 'Just start working: the band sees that you are editing.')
+    end
+  end)
 end
 
--- a project only on this computer: set it up, then Submit shares it as a new band song
-local function share(st, off)
-  line('This project is only on this computer. Set it up, then submit to share it with the band.', C.muted)
-  ImGui.Dummy(ctx, 0, 4)
-  ImGui.TextDisabled(ctx, 'Song name')
-  SY.song = field('##syncsong', 'Letters, digits, space, _ . -', SY.song)
-  if FZ then
-    ImGui.Dummy(ctx, 0, 4)
-    ImGui.TextDisabled(ctx, 'Plugins everyone in the band has')
-    M.plugin_rules()
-  end
-  ImGui.Dummy(ctx, 0, 6)
-  if P.primary('Submit') and not off and SY.song ~= '' then
-    run('bind', 'bind ' .. P.q(project()) .. ' --new --song ' .. P.q(clean(SY.song)), function(r)
-      if r.error then return end
-      SY.proj = project()
-      commit()
-    end)
-  end
+local function history_box(K, st)
+  if type(st.versions) ~= 'table' or #st.versions == 0 then return end
+  K.section('History', K.col)
+  K.box('sync_hist', K.col, function(w, x0)
+    for _, v in ipairs(st.versions) do
+      ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
+      local head = ('%d   %s   %s'):format(v.n, tostring(v.name), age(v.ts))
+      ImGui.TextColored(ctx, v.n == st.base and K.good or K.text, head)
+      if v.message and v.message ~= '' then
+        ImGui.SameLine(ctx, 0, 10)
+        ImGui.TextColored(ctx, K.dim, P.truncate(v.message, math.max(20, w - ImGui.CalcTextSize(ctx, head) - 14)))
+      end
+    end
+  end)
 end
 
 -- the room's other songs, most recently touched first, a page at a time; Open puts one in its own tab
 local PAGE = 8
-local function song_list(st, off)
+local function songs_box(K, st, off)
   local list = {}
   for _, x in ipairs(type(st.songs) == 'table' and st.songs or {}) do
     if type(x) == 'table' and x.song ~= st.song then list[#list + 1] = x end
@@ -405,56 +406,96 @@ local function song_list(st, off)
   if #list == 0 then return end
   local pages = math.ceil(#list / PAGE)
   SY.page = math.max(1, math.min(SY.page or 1, pages))
-  ImGui.Dummy(ctx, 0, 6)
-  ImGui.Separator(ctx)
-  ImGui.TextDisabled(ctx, (st.bound and 'Other band songs' or 'Or open a band song') .. ' · last changed first')
-  for i = (SY.page - 1) * PAGE + 1, math.min(#list, SY.page * PAGE) do
-    local x = list[i]
-    local who = type(x.lock) == 'table' and x.lock.name and (tostring(x.lock.name) .. ' editing')
-      or ((x.by or '') ~= '' and tostring(x.by) or '')
-    local bw = 52
-    ImGui.AlignTextToFramePadding(ctx)
-    ImGui.Text(ctx, P.truncate(tostring(x.song), math.max(60, ImGui.GetContentRegionAvail(ctx) - bw - 170)))
-    ImGui.SameLine(ctx)
-    line(('version %d · %s · %s'):format(x.head or 0, who, age(x.ts)), C.muted)
-    ImGui.SameLine(ctx, 0, 0)
-    ImGui.SetCursorPosX(ctx, ImGui.GetCursorPosX(ctx) + math.max(4, ImGui.GetContentRegionAvail(ctx) - bw))
-    if P.chip('syncopen' .. i, 'Open', C.muted, false, off) then open_song(x.song) end
-  end
-  if pages > 1 then
-    if P.chip('syncprev', 'Prev', C.muted, false, SY.page == 1) then SY.page = SY.page - 1 end
-    ImGui.SameLine(ctx, 0, 6)
-    ImGui.AlignTextToFramePadding(ctx)
-    line(('page %d of %d'):format(SY.page, pages), C.muted)
-    ImGui.SameLine(ctx, 0, 6)
-    if P.chip('syncnext', 'Next', C.muted, false, SY.page == pages) then SY.page = SY.page + 1 end
-  end
+  K.section(st.bound and 'Other band songs' or 'Open a band song', K.col)
+  K.box('sync_songs', K.col, function(w, x0)
+    local bw = ImGui.CalcTextSize(ctx, 'Open') + 20
+    for i = (SY.page - 1) * PAGE + 1, math.min(#list, SY.page * PAGE) do
+      local x = list[i]
+      local who = type(x.lock) == 'table' and x.lock.name and (tostring(x.lock.name) .. ' editing')
+        or ((x.by or '') ~= '' and tostring(x.by) or '')
+      local room = w - bw - 8
+      local name = P.truncate(tostring(x.song), math.max(40, room * 0.5))
+      ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
+      ImGui.AlignTextToFramePadding(ctx)
+      ImGui.Text(ctx, name)
+      ImGui.SameLine(ctx, 0, 8)
+      ImGui.TextColored(ctx, K.dim, P.truncate(('%d · %s · %s'):format(x.head or 0, who, age(x.ts)),
+        math.max(20, room - ImGui.CalcTextSize(ctx, name) - 8)))
+      ImGui.SameLine(ctx)
+      ImGui.SetCursorScreenPos(ctx, x0 + w - bw, select(2, ImGui.GetCursorScreenPos(ctx)))
+      if K.light_btn('syncopen' .. i, 'Open', bw, false, off) then open_song(x.song) end
+    end
+    if pages > 1 then
+      ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
+      if btn(K, 'prev', 'Prev', false, SY.page == 1) then SY.page = SY.page - 1 end
+      ImGui.SameLine(ctx, 0, 6)
+      ImGui.AlignTextToFramePadding(ctx)
+      ImGui.TextColored(ctx, K.dim, ('page %d of %d'):format(SY.page, pages))
+      ImGui.SameLine(ctx, 0, 6)
+      if btn(K, 'next', 'Next', false, SY.page == pages) then SY.page = SY.page + 1 end
+    end
+  end)
 end
 
--- the Band window's content (Hibiki.lua draws the window around it, like Agent settings)
-function M.body()
-  ImGui.PushTextWrapPos(ctx, 0)
+local function share_box(K, st, off)
+  K.section('Share this project', K.col)
+  K.box('sync_share', K.col, function(w, x0)
+    local lw = 62
+    ImGui.PushTextWrapPos(ctx, x0 + w - ImGui.GetWindowPos(ctx))
+    ImGui.TextColored(ctx, K.dim, 'Only on this computer. Set it up, then Submit shares it with the band as a new song.')
+    ImGui.PopTextWrapPos(ctx)
+    K.label('Song', x0, lw)
+    SY.song = input(K, '##syncsong', 'Letters, digits, space, _ . -', SY.song, w - lw)
+  end)
+  if FZ then plugins_box(K) end
+  if btn(K, 'submit', 'Submit', true, off or SY.song == '') then
+    run('bind', 'bind ' .. P.q(project()) .. ' --new --song ' .. P.q(clean(SY.song)), function(r)
+      if r.error then return end
+      SY.proj = project()
+      commit()
+    end)
+  end
+  ImGui.Dummy(ctx, 0, 4)
+end
+
+local function join_box(K, off)
+  K.section('Join your band', K.col)
+  K.box('sync_join', K.col, function(w, x0)
+    local lw = 62
+    K.label('Invite', x0, lw)
+    SY.invite = input(K, '##syncinv', 'Invite link', SY.invite, w - lw)
+    K.label('Name', x0, lw)
+    SY.name = input(K, '##syncname', 'Your name', SY.name, w - lw)
+    ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
+    if btn(K, 'join', 'Join', true, off or SY.invite == '' or SY.name == '') then
+      run('join', 'join ' .. P.q(clean(SY.invite)) .. ' --name ' .. P.q(clean(SY.name)), function() refresh() end)
+    end
+  end)
+end
+
+function M.body(K)
   if not SY.busy and now() - SY.at > OPEN_EVERY then refresh() end
   local st = SY.st
   local off = SY.busy ~= nil
   if not project() then
-    line('Save the project first', C.muted)
+    ImGui.TextColored(ctx, K.dim, 'Save the project first')
   elseif not st then
-    line(SY.busy and 'Checking…' or 'Not checked yet', C.muted)
+    ImGui.TextColored(ctx, K.dim, SY.busy and 'Checking…' or 'Not checked yet')
   elseif not st.joined then
-    ImGui.TextDisabled(ctx, 'Join your band')
-    SY.invite = field('##syncinv', 'Invite link', SY.invite)
-    SY.name = field('##syncname', 'Your name', SY.name)
-    if P.primary('Join') and not off and SY.invite ~= '' and SY.name ~= '' then
-      run('join', 'join ' .. P.q(clean(SY.invite)) .. ' --name ' .. P.q(clean(SY.name)), function() refresh() end)
-    end
+    join_box(K, off)
+  elseif st.bound then
+    song_box(K, st, off)
+    if FZ then plugins_box(K) end
+    history_box(K, st)
+    songs_box(K, st, off)
   else
-    if st.bound then this_song(st, off) else share(st, off) end
-    song_list(st, off)
+    share_box(K, st, off)
+    songs_box(K, st, off)
   end
-  if SY.busy and SY.busy ~= 'status' then line(SY.busy:gsub('^%l', string.upper) .. '…', C.muted) end
-  if SY.err then P.wrapped(SY.err, C.accent) end
-  if SY.note and not SY.err then P.wrapped(SY.note, C.value) end
+  ImGui.PushTextWrapPos(ctx, 0)
+  if SY.busy and SY.busy ~= 'status' then ImGui.TextColored(ctx, K.dim, SY.busy:gsub('^%l', string.upper) .. '…') end
+  if SY.err then ImGui.TextColored(ctx, K.bad, SY.err) end
+  if SY.note and not SY.err then ImGui.TextColored(ctx, K.good, SY.note) end
   ImGui.PopTextWrapPos(ctx)
 end
 
