@@ -1818,7 +1818,13 @@ def test_sync_logout():
         return
     p, proj = sync_panel()
     bs = p.m.bandsync
-    _status(p, room="band", server="https://sync.example.com", username="sam")
+    _status(p, room="band", server="https://sync.example.com", username=None)
+    p.lua.execute("TEXTS = {}; OLD_TEXT = RET.Text; RET.Text = function(_, t) TEXTS[#TEXTS + 1] = t; OLD_TEXT() end")
+    _click(p, "##none")
+    p.lua.execute("RET.Text = OLD_TEXT")
+    texts = p.lua_list(p.lua.globals().TEXTS)
+    check("sync account: an invite member (username null) shows just the name", "Sam" in texts
+          and not any("table" in str(t) for t in texts), texts[-3:])
     n = len(sync_cmds(p))
     _click(p, "##lb_sync_signout")
     check("sync logout: the first click only asks", bs.SY.confirm_out and len(sync_cmds(p)) == n)

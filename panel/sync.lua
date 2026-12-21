@@ -500,12 +500,14 @@ end
 local function account_box(K, st, off)
   K.section('Account', K.col)
   K.box('sync_account', K.col, function(w, x0)
-    local host = tostring(st.server or ''):gsub('^https?://', '')
-    local who = tostring(st.name or '?') .. ((st.username or '') ~= '' and (' (' .. tostring(st.username) .. ')') or '')
+    local str = function(v) return type(v) == 'string' and v or '' end -- JSON null decodes to a sentinel
+    local host = str(st.server):gsub('^https?://', '')
+    local name, user = str(st.name), str(st.username)
+    local who = (name ~= '' and name or '?') .. ((user ~= '' and user ~= name:lower()) and (' (' .. user .. ')') or '')
     ImGui.AlignTextToFramePadding(ctx)
     ImGui.Text(ctx, who)
     ImGui.SameLine(ctx, 0, 8)
-    ImGui.TextColored(ctx, K.dim, P.truncate(host .. '/' .. tostring(st.room or ''), math.max(40, w * 0.45)))
+    ImGui.TextColored(ctx, K.dim, P.truncate(host .. '/' .. str(st.room), math.max(40, w * 0.45)))
     ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
     if not SY.confirm_out then
       if btn(K, 'signout', 'Sign out', false, off) then SY.confirm_out = true end
