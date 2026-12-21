@@ -794,7 +794,7 @@ local function send()
   local now = reaper.time_precise()
   if #S.files == 0 and text == S.last_sent and now - (S.last_sent_at or 0) < 2 then S.input = ''; return end
   if studio and #S.files == 0 and studio.command(text) then S.input = ''; return end
-  S.last_sent, S.last_sent_at = text, now
+  S.last_sent, S.last_sent_at, S.recall = text, now, text
   local payload = text
   if S.ctx_level > 0 then
     local ctx_text = CX.context(true)
@@ -1418,24 +1418,134 @@ ImGui.SetConfigVar(ctx, ImGui.ConfigVar_InputTrickleEventQueue, 0)
 -- (letter keys that produced no characters) and this callback undoes ImGui's side of those keys.
 -- It also keeps the field's text in #prev: ReaImGui hands the buffer back to Lua only when InputTextMultiline
 -- returns true, which with EnterReturnsTrue is Enter alone, so the composer reads what was typed from here.
--- restore puts #prev back (also how Lua-side changes reach the active field). ReaImGui reloads #Buf and CursorPos
--- after each InputTextCallback_* edit; an empty InsertChars is skipped (it would take front() of an empty string).
+-- restore puts #prev back (also how Lua-side changes and soft wrap reach the active field). guard = only if the
+-- field still holds #base: a rewrap computed from last frame's text must not eat a key typed this frame.
+-- ReaImGui reloads #Buf and CursorPos after each InputTextCallback_* edit; an empty InsertChars is skipped.
 ime_cb = ImGui.CreateFunctionFromEEL([[
-restore ? (
+restore && (!guard || !strcmp(#Buf, #base)) ? (
   InputTextCallback_DeleteChars(0, strlen(#Buf));
   strlen(#prev) ? InputTextCallback_InsertChars(0, #prev);
-  CursorPos = prev_cursor; SelectionStart = prev_cursor; SelectionEnd = prev_cursor;
-  restore = 0;
+  CursorPos = prev_cursor; SelectionStart = prev_ss; SelectionEnd = prev_se;
+  applied = 1;
 ) : (
   strip_nl && CursorPos > 0 && str_getchar(#Buf, CursorPos - 1) == 10 ? InputTextCallback_DeleteChars(CursorPos - 1, 1);
-  strip_nl = 0;
-  strcpy(#prev, #Buf);
-  prev_cursor = CursorPos;
 );
+restore = 0; guard = 0; strip_nl = 0;
+strcpy(#prev, #Buf);
+prev_cursor = CursorPos; prev_ss = SelectionStart; prev_se = SelectionEnd;
 ran = 1;
 ]])
 ImGui.Attach(ctx, ime_cb)
 local FONT_SIZE = 14
+-- Soft wrap: Dear ImGui 1.92.1 (ReaImGui 0.10) has no word wrap in InputTextMultiline, so the field holds the text
+-- with an extra '\n' at each wrap point. S.input (what is sent) never has them. WR.buf = the field's text as of the
+-- last frame, WR.brk = logical byte offsets of its soft breaks, WR.cur/ss/se = its caret and selection.
+local WR = { buf = '', brk = {}, cur = 0, ss = 0, se = 0 }
+do
+  -- a space or closing CJK punctuation hangs at the line end instead of starting the next line
+  local HANG = { [' '] = true }
+  for c in ('，。、；：？！）》」』】〉”’…·'):gmatch(utf8.charpattern) do HANG[c] = true end
+  local cws, cw_key = {}, nil
+  local last_l, last_w, last_d, last_b
+  local function clen(b) return b >= 0xF0 and 4 or b >= 0xE0 and 3 or b >= 0xC0 and 2 or 1 end
+  WR.clen = clen
+  function WR.wrap(L, maxw)
+    local key = tostring(F.reg) .. ':' .. FONT_SIZE
+    if key ~= cw_key then cws, cw_key, last_l = {}, key, nil end
+    if L == last_l and maxw == last_w then return last_d, last_b end
+    local br, x, bp, bpx, prev_ok, i, n = {}, 0, nil, 0, false, 1, #L
+    while i <= n do
+      local b = L:byte(i)
+      local len = clen(b)
+      if b == 10 then x, bp, prev_ok = 0, nil, false
+      else
+        local ch = L:sub(i, i + len - 1)
+        local w = cws[ch]
+        if not w then w = ImGui.CalcTextSize(ctx, ch); cws[ch] = w end
+        local wide = len >= 3 -- CJK: a line may break before or after any of them
+        if x + w > maxw and x > 0 and not HANG[ch] then
+          local at = (wide or prev_ok or not bp) and i - 1 or bp -- else back to the last space (a long word is cut)
+          br[#br + 1] = at
+          x = at == i - 1 and 0 or x - bpx
+          bp = nil
+        end
+        x = x + w
+        prev_ok = ch == ' ' or wide
+        if prev_ok then bp, bpx = i - 1 + len, x end
+      end
+      i = i + len
+    end
+    local parts, from = {}, 1
+    for _, at in ipairs(br) do parts[#parts + 1] = L:sub(from, at); from = at + 1 end
+    parts[#parts + 1] = L:sub(from)
+    last_l, last_w, last_d, last_b = L, maxw, table.concat(parts, '\n'), br
+    return last_d, br
+  end
+  -- logical offset -> field offset (a caret at a break goes to the start of the next line)
+  function WR.l2d(k, br)
+    local n = 0
+    for _, at in ipairs(br) do if at <= k then n = n + 1 else break end end
+    return k + n
+  end
+  function WR.d2l(d, br)
+    local n = 0
+    for i, at in ipairs(br) do if at + i - 1 < d then n = i else break end end
+    return d - n
+  end
+  local function strip(d, br)
+    if #br == 0 then return d end
+    local parts, from = {}, 1
+    for i, at in ipairs(br) do
+      local dp = at + i - 1
+      parts[#parts + 1] = d:sub(from, dp); from = dp + 2
+    end
+    parts[#parts + 1] = d:sub(from)
+    return table.concat(parts)
+  end
+  WR.strip = strip
+  -- the field now holds B (caret c, selection ss..se): diff it against WR.buf to find which '\n' are still soft.
+  -- Returns the logical text, caret, selection, B's soft breaks (nil when the text had to change further)
+  function WR.read(B, c, ss, se)
+    local D, br = WR.buf, WR.brk
+    if B == D then return strip(D, br), WR.d2l(c, br), WR.d2l(ss, br), WR.d2l(se, br), br end
+    local nd, nb = #D, #B
+    local p, m = 0, math.min(nd, nb)
+    while p < m and D:byte(p + 1) == B:byte(p + 1) do p = p + 1 end
+    local s = 0
+    while s < m - p and D:byte(nd - s) == B:byte(nb - s) do s = s + 1 end
+    local nbr, pre, gone = {}, 0, 0
+    for i, at in ipairs(br) do
+      local dp = at + i - 1
+      if dp < p then nbr[#nbr + 1] = dp; pre = pre + 1
+      elseif dp >= nd - s then nbr[#nbr + 1] = dp + nb - nd
+      else gone = gone + 1 end
+    end
+    for i, dp in ipairs(nbr) do nbr[i] = dp - (i - 1) end
+    local L = strip(B, nbr)
+    if gone == 1 and nb - s == p and nd - s - p == 1 then
+      -- Backspace / Delete took only an invisible break: take the character next to it instead
+      local k = p - pre
+      if WR.cur > p and k > 0 then
+        local j = k
+        while j > 1 and L:byte(j) >= 0x80 and L:byte(j) < 0xC0 do j = j - 1 end
+        L = L:sub(1, j - 1) .. L:sub(k + 1)
+        k = j - 1
+      elseif k < #L then
+        L = L:sub(1, k) .. L:sub(k + clen(L:byte(k + 1)) + 1)
+      end
+      return L, k, k, k, nil
+    end
+    return L, WR.d2l(c, nbr), WR.d2l(ss, nbr), WR.d2l(se, nbr), nbr
+  end
+  -- grows with the text: 2 lines up to 40 % of the panel, then the field scrolls
+  function WR.height(lh, pady, panel_h)
+    local _, nl = WR.buf:gsub('\n', '')
+    local lo = 2 * lh + 2 * pady
+    local hi = math.max(lo, math.floor((panel_h or 600) * 0.4))
+    WR.fits = (nl + 1) * lh + 2 * pady <= hi
+    return math.max(lo, math.min(hi, (nl + 1) * lh + 2 * pady))
+  end
+end
 -- tooltips wrap: the panel is docked at the screen edge, where a one-line tooltip runs off the screen
 local function show_tip(text)
   if ImGui.BeginTooltip(ctx) then
@@ -3051,8 +3161,13 @@ local function pressed(name) return ImGui.IsKeyPressed(ctx, ImGui[name]) end
 -- returns 'enter' (IME commit, don't send), 'restore' (undo ImGui's edit) or nil; tracks S.ime = typed pinyin
 function ime_scan()
   if not S.comp_active then S.ime = ''; return nil end
-  local chars = 0
-  while ImGui.GetInputQueueCharacter(ctx, chars) do chars = chars + 1 end
+  local chars, echoed = 0, {}
+  while true do
+    local ok, c = ImGui.GetInputQueueCharacter(ctx, chars)
+    if not ok then break end
+    chars = chars + 1
+    if c and c >= 65 and c <= 122 then echoed[string.char(c):lower()] = true end
+  end
   local act
   if #S.ime > 0 then
     if pressed('Key_Enter') or pressed('Key_KeypadEnter') then act = 'enter'; S.ime = ''
@@ -3063,12 +3178,16 @@ function ime_scan()
     end
     if chars > 0 then S.ime = '' end
   end
+  -- a letter key whose letter didn't arrive as a character went to the IME. Checked per letter, not "no characters
+  -- this frame": a commit (Space) and the next syllable's first letter often land in the same ~30 ms frame, and
+  -- missing that composition made the next Backspace delete real text and the next Enter send half a sentence
   local mods = ImGui.GetKeyMods(ctx)
-  if chars == 0 and mods & (ImGui.Mod_Ctrl | ImGui.Mod_Super | ImGui.Mod_Alt) == 0 then
+  if mods & (ImGui.Mod_Ctrl | ImGui.Mod_Super | ImGui.Mod_Alt) == 0 then
     for i = 0, 25 do
-      if ImGui.IsKeyPressed(ctx, ImGui.Key_A + i, false) then S.ime = S.ime .. string.char(97 + i) end
+      local l = string.char(97 + i)
+      if ImGui.IsKeyPressed(ctx, ImGui.Key_A + i, false) and not echoed[l] then S.ime = S.ime .. l end
     end
-    if #S.ime > 0 and ImGui.IsKeyPressed(ctx, ImGui.Key_Apostrophe, false) then S.ime = S.ime .. "'" end
+    if #S.ime > 0 and ImGui.IsKeyPressed(ctx, ImGui.Key_Apostrophe, false) and chars == 0 then S.ime = S.ime .. "'" end
   end
   return act
 end
@@ -3269,7 +3388,8 @@ local function frame()
           and ImGui.IsKeyChordPressed(ctx, ImGui.Mod_Ctrl | ImGui.Key_C) then
         ImGui.SetClipboardText(ctx, MD.selected_text(S.sel))
       end
-      local composer_h = 98 + cards_height(cards) + (#S.files > 0 and 30 or 0)
+      local composer_h = 36 + WR.height(ImGui.GetTextLineHeight(ctx), select(2, ImGui.GetStyleVar(ctx, ImGui.StyleVar_FramePadding)),
+        S.panel_rect and S.panel_rect[4]) + cards_height(cards) + (#S.files > 0 and 30 or 0)
         + (sel_row_visible() and ImGui.GetFrameHeightWithSpacing(ctx) or 0) + (studio and studio.rack_height() or 0)
       S.chat_fits = select(2, ImGui.GetContentRegionAvail(ctx)) - composer_h >= 60
       S.sel_clicked = false
@@ -3298,46 +3418,114 @@ local function frame()
 
       if S.focus then ImGui.SetKeyboardFocusHere(ctx); S.focus = false end
       local ime = ime_scan()
-      local flags = ImGui.InputTextFlags_CallbackAlways
+      local IS, GV = ImGui.Function_SetValue, ImGui.Function_GetValue
+      local function push(d, c, ss, se) -- next callback puts d into the field
+        ImGui.Function_SetValue_String(ime_cb, '#prev', d)
+        IS(ime_cb, 'prev_cursor', c); IS(ime_cb, 'prev_ss', ss or c); IS(ime_cb, 'prev_se', se or c)
+        IS(ime_cb, 'restore', 1)
+      end
+      local padx, pady = ImGui.GetStyleVar(ctx, ImGui.StyleVar_FramePadding)
+      local maxw = ImGui.GetContentRegionAvail(ctx) - 2 * padx - ImGui.GetStyleVar(ctx, ImGui.StyleVar_ScrollbarSize) - 2
+      local flags = ImGui.InputTextFlags_CallbackAlways | ImGui.InputTextFlags_NoHorizontalScroll
       if ime == 'enter' then
         -- plain multiline flags: Enter becomes a newline after the committed letters, which the callback strips
-        ImGui.Function_SetValue(ime_cb, 'strip_nl', 1)
+        IS(ime_cb, 'strip_nl', 1)
       else
         flags = flags | ImGui.InputTextFlags_EnterReturnsTrue
         -- Dear ImGui has no Shift+Enter option: dropping CtrlEnterForNewLine while Shift is held makes Enter a newline
         if not ImGui.IsKeyDown(ctx, ImGui.Mod_Shift) then flags = flags | ImGui.InputTextFlags_CtrlEnterForNewLine end
-        if ime == 'restore' then ImGui.Function_SetValue(ime_cb, 'restore', 1) end
+        if ime == 'restore' then -- unconditional: it has to undo this frame's key
+          if not WR.pend then WR.pend = { WR.buf, WR.brk } end
+          IS(ime_cb, 'restore', 1); IS(ime_cb, 'guard', 0)
+        end
       end
-      -- Lua changed S.input (sent, handed back, demo) while the field is active: ImGui would keep its own text, so
-      -- push it in. An inactive field loads S.input itself when it activates.
+      -- Up in an empty field brings back the last message sent
+      if S.comp_active and S.input == '' and #S.ime == 0 and S.recall and ImGui.IsKeyPressed(ctx, ImGui.Key_UpArrow, false) then
+        S.input = S.recall
+      end
+      -- Lua changed S.input (sent, handed back, recalled, demo) while the field is active: ImGui would keep its own
+      -- text, so push it in. An inactive field loads S.input itself when it activates.
       if S.comp_active and S.input ~= S.input_seen then
-        ImGui.Function_SetValue_String(ime_cb, '#prev', S.input)
-        ImGui.Function_SetValue(ime_cb, 'prev_cursor', #S.input)
-        ImGui.Function_SetValue(ime_cb, 'restore', 1)
+        local d, br = WR.wrap(S.input, maxw)
+        push(d, #d); IS(ime_cb, 'guard', 0)
+        WR.pend = { d, br }
       end
       -- Cmd+V with files / a screenshot on the clipboard: attach them, and undo the names ImGui pastes as text
       if S.comp_active and (ImGui.IsKeyChordPressed(ctx, ImGui.Mod_Ctrl | ImGui.Key_V)
           or ImGui.IsKeyChordPressed(ctx, ImGui.Mod_Super | ImGui.Key_V)) and ATT.paste() > 0 then
-        ImGui.Function_SetValue(ime_cb, 'restore', 1)
+        if not WR.pend then WR.pend = { WR.buf, WR.brk } end
+        IS(ime_cb, 'restore', 1); IS(ime_cb, 'guard', 0)
       end
+      -- Cmd+C / Cmd+X copy the selection without the soft breaks (ImGui copies the field's text)
+      local clip
+      if S.comp_active and WR.ss ~= WR.se then
+        for _, k in ipairs({ ImGui.Key_C, ImGui.Key_X }) do
+          if ImGui.IsKeyChordPressed(ctx, ImGui.Mod_Ctrl | k) or ImGui.IsKeyChordPressed(ctx, ImGui.Mod_Super | k) then
+            local a, z = WR.d2l(math.min(WR.ss, WR.se), WR.brk), WR.d2l(math.max(WR.ss, WR.se), WR.brk)
+            clip = WR.strip(WR.buf, WR.brk):sub(a + 1, z)
+          end
+        end
+      end
+      if not S.comp_active then WR.buf, WR.brk = WR.wrap(S.input, maxw) end -- what an inactive field shows
+      local lh = ImGui.GetTextLineHeight(ctx)
+      local field_h = WR.height(lh, pady, S.panel_rect and S.panel_rect[4])
       local before = S.input
       local entered
-      ImGui.Function_SetValue(ime_cb, 'ran', 0)
-      entered, S.input = ImGui.InputTextMultiline(ctx, '##input', S.input, -1, 62, flags, ime_cb)
-      -- what is in the field now (typed, restored, a stripped newline); clicking elsewhere used to lose it
-      if ImGui.Function_GetValue(ime_cb, 'ran') == 1 then S.input = ImGui.Function_GetValue_String(ime_cb, '#prev') end
-      S.input_seen = S.input
+      IS(ime_cb, 'ran', 0); IS(ime_cb, 'applied', 0)
+      entered = ImGui.InputTextMultiline(ctx, '##input', WR.buf, -1, field_h, flags, ime_cb)
       ATT.drop()
+      if clip then ImGui.SetClipboardText(ctx, clip) end
       -- callback flags are one-frame requests: an inactive input never ran the callback, so drop them here
-      ImGui.Function_SetValue(ime_cb, 'restore', 0)
-      ImGui.Function_SetValue(ime_cb, 'strip_nl', 0)
+      local applied = GV(ime_cb, 'applied') == 1
+      IS(ime_cb, 'restore', 0); IS(ime_cb, 'strip_nl', 0); IS(ime_cb, 'guard', 0)
+      if GV(ime_cb, 'ran') == 1 then
+        -- what is in the field now (typed, restored, rewrapped); clicking elsewhere used to lose it
+        if applied and WR.pend then WR.buf, WR.brk = WR.pend[1], WR.pend[2] end
+        local B = ImGui.Function_GetValue_String(ime_cb, '#prev')
+        local c, ss, se = GV(ime_cb, 'prev_cursor'), GV(ime_cb, 'prev_ss'), GV(ime_cb, 'prev_se')
+        local L, lc, lss, lse, br = WR.read(B, c, ss, se)
+        S.input = L
+        if br then WR.buf, WR.brk = B, br end
+        WR.cur, WR.ss, WR.se = c, ss, se
+        -- rewrap; the next frame's callback applies it unless a key changed the field in between (then: again)
+        local d, nbr = WR.wrap(L, maxw)
+        if d ~= B then
+          push(d, WR.l2d(lc, nbr), WR.l2d(lss, nbr), WR.l2d(lse, nbr))
+          if br then
+            ImGui.Function_SetValue_String(ime_cb, '#base', B); IS(ime_cb, 'guard', 1)
+          end
+          WR.pend = { d, nbr }
+        else
+          WR.pend = nil
+        end
+      else
+        WR.pend = nil
+      end
+      S.input_seen = S.input
       local x1, y1 = ImGui.GetItemRectMin(ctx)
       local x2, y2 = ImGui.GetItemRectMax(ctx)
       local focused = ImGui.IsItemActive(ctx)
       if ime == 'restore' and not focused then S.input = before; S.focus = true; focused = true end -- Esc deactivated it
       S.comp_active = focused
-      ImGui.DrawList_AddRect(ImGui.GetWindowDrawList(ctx), x1, y1, x2, y2,
-        focused and C.value or C.btn_lo, RND, 0, 1)
+      local dl = ImGui.GetWindowDrawList(ctx)
+      ImGui.DrawList_AddRect(dl, x1, y1, x2, y2, focused and C.value or C.btn_lo, RND, 0, 1)
+      local inline_ime = false
+      if S.input == '' and #S.ime == 0 then
+        ImGui.DrawList_AddText(dl, x1 + padx, y1 + pady, C.muted,
+          'Message ' .. (S.agent_name ~= '' and S.agent_name or S.agent))
+      elseif #S.ime > 0 and focused and WR.fits then
+        -- ReaImGui never draws the IME's marked text: show the pinyin at the caret, where the eyes are
+        local ls = WR.cur
+        while ls > 0 and WR.buf:byte(ls) ~= 10 do ls = ls - 1 end
+        local _, line = WR.buf:sub(1, WR.cur):gsub('\n', '')
+        local px = x1 + padx + ImGui.CalcTextSize(ctx, WR.buf:sub(ls + 1, WR.cur))
+        local py = y1 + pady + line * lh
+        local w = ImGui.CalcTextSize(ctx, S.ime)
+        ImGui.DrawList_AddRectFilled(dl, px, py, px + w + 2, py + lh, C.field)
+        ImGui.DrawList_AddText(dl, px + 1, py, C.value, S.ime)
+        ImGui.DrawList_AddLine(dl, px + 1, py + lh - 1, px + w + 1, py + lh - 1, C.value, 1)
+        inline_ime = true
+      end
       if entered and ime ~= 'enter' then send() end -- an IME commit Enter returns true for its letters: not a send
       if chip('attach', '+ File', C.muted, false) then
         local ok, fn = reaper.GetUserFileNameForRead('', 'Attach a file', '')
@@ -3345,7 +3533,7 @@ local function frame()
       end
       ImGui.SameLine(ctx, 0, 4)
       context_chip()
-      local hint = (S.ime and #S.ime > 0) and ('Pinyin: ' .. S.ime) or (studio and studio.hint())
+      local hint = (S.ime and #S.ime > 0 and not inline_ime) and ('Pinyin: ' .. S.ime) or (studio and studio.hint())
         or (S.uploading and ('Uploading ' .. S.uploading .. (S.uploading == 1 and ' file…' or ' files…')))
         or 'Enter to send'
       ImGui.PushFont(ctx, font_for(hint), FONT_SIZE) -- measure and draw in the same font
@@ -3406,6 +3594,6 @@ if HIBIKI_TEST then -- panel/test_panel.py drives the panel from here, without a
     ONB = ONB, REC = REC, UPD = UPD, DIR = DIR, q = q, F = F, layout_md = MD.layout_md, md_layout = MD.md_layout,
     draw_log = draw_log, truncate = truncate, frame = frame, refresh_messages = refresh_messages,
     demo_tick = demo_tick, studio = studio, bandsync = bandsync, band_kit = band_kit, card_list = card_list, ATT = ATT,
-    model_label = model_label }
+    model_label = model_label, WR = WR }
 end
 reaper.defer(safe_frame)

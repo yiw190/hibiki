@@ -243,6 +243,21 @@ open(cfgp, "w").write(saved)
 r = run("alice", "status", rpp)
 check(r["bound"] is False and r["other_band"].endswith("/" + ROOM2), "and back in the first band it's the other band's")
 
+# renaming the project file keeps its song; the band gets the new name; a second .RPP next to it is refused
+F = os.path.dirname(first)
+os.rename(first, os.path.join(F, "Renamed.RPP"))
+r = run("bob", "status", os.path.join(F, "Renamed.RPP"))
+check(r["bound"] and r["song"] == SONG and r["rpp"].endswith("Renamed.RPP"), "a renamed project still follows its song")
+r = run("bob", "commit", os.path.join(F, "Renamed.RPP"), "-m", "renamed")
+G = os.path.join(TMP, "bob", "renamed-clone")
+run("bob", "clone", SONG, G)
+check(os.path.exists(os.path.join(G, "Renamed.RPP")) and not os.path.exists(os.path.join(G, "Song.RPP")),
+      "the band gets the project under its new name")
+shutil.copy(os.path.join(F, "Renamed.RPP"), os.path.join(F, "Copy.RPP"))
+r = run("bob", "status", os.path.join(F, "Copy.RPP"), ok=False)
+check("open that one" in r["error"], "a second .RPP in a band song's folder is refused, not adopted")
+os.remove(os.path.join(F, "Copy.RPP"))
+
 # admin side: the songs overview, a second device, password reset and removal
 songs = admin("songs", method="GET")
 check(any(s["song"] == SONG and s["head"] >= 4 for s in songs), "the admin panel's songs list")

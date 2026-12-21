@@ -41,6 +41,8 @@ POST /api/rooms/<band>/logout       → {"ok": true}   this token stops working 
 - `token` is an opaque bearer token per device: `Authorization: Bearer <token>` on every other call. Signing in on a
   second device must not sign out the first. A password reset or a removed account must invalidate all its tokens.
 - Clients keep it in `~/.config/reaper-mcp/sync.json` (mode 0600) with the server URL, band, name and member id.
+- A band song is named after its project file when it is shared. Renaming the project later keeps the song: the
+  next version carries the new file name (`meta.rpp`) and members get the file under that name.
 - A project folder remembers which band (`<server>/<band>`) its song belongs to. Signed in to another band, the
   client shows it as that band's song and refuses to publish or get it there; it can be shared as a new song.
 - Passwords are stored hashed (the reference server: PBKDF2-SHA256, 100k iterations, random salt).

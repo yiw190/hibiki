@@ -481,6 +481,134 @@ def test_composer_ime_enter_does_not_send():
           not find(p.requests(), "POST", "/sessions/s1/messages") and p.S.input == "ab reaper", p.S.input)
 
 
+def _field(p, width=120):
+    """A fake field that runs the EEL callback's logic: KEY(fn) edits the field's buffer this frame (fn gets and
+    returns buf, caret), then restore/guard/strip_nl are applied like the real callback. 7 px per character."""
+    g = _composer(p)
+    p.lua.execute("""
+      BUF, CUR, KEYS, CLIP = '', 0, nil, nil
+      RET.GetContentRegionAvail = function() return %d, 600 end
+      RET.SetClipboardText = function(_, t) CLIP = t end
+      RET.InputTextMultiline = function(_, _, buf)
+        if not FIELD_ACTIVE then return false, buf end
+        if not WAS_ACTIVE then BUF, CUR = buf, #buf end
+        local entered = false
+        if KEYS then BUF, CUR, entered = KEYS(BUF, CUR); KEYS = nil end
+        if FN.restore == 1 and (FN.guard ~= 1 or BUF == FN['#base']) then
+          BUF, CUR = FN['#prev'] or '', FN.prev_cursor or 0; FN.applied = 1
+        end
+        FN.restore, FN.guard, FN.strip_nl = 0, 0, 0
+        FN['#prev'], FN.prev_cursor, FN.prev_ss, FN.prev_se, FN.ran = BUF, CUR, CUR, CUR, 1
+        return entered or false, BUF
+      end
+      RET.IsItemActive = function() return FIELD_ACTIVE end
+      function TYPE(t) KEYS = function(b, c) return b:sub(1, c) .. t .. b:sub(c + 1), c + #t end end
+      function BACKSPACE() KEYS = function(b, c)
+        local j = c
+        while j > 1 and b:byte(j) >= 0x80 and b:byte(j) < 0xC0 do j = j - 1 end
+        return b:sub(1, j - 1) .. b:sub(c + 1), j - 1 end end
+      function FRAME() p_frame(); WAS_ACTIVE = FIELD_ACTIVE end
+    """ % (width + 16 + 8 + 2))
+    g.p_frame = p.m.frame
+    g.FIELD_ACTIVE = True
+    g.WAS_ACTIVE = False
+    return g
+
+
+def test_composer_soft_wrap():
+    p = Panel(SESSION)
+    p.boot()
+    g = _field(p, 70)  # 10 characters a line
+    g.FRAME()
+    for word in ["hello ", "world ", "again"]:
+        g.TYPE(word)
+        g.FRAME()
+    g.FRAME()  # the rewrap lands one frame later
+    check("wrap: the field breaks after a space, S.input has no break",
+          g.BUF == "hello \nworld \nagain" and p.S.input == "hello world again", (g.BUF, p.S.input))
+    g.TYPE("中文中文中文中文中文中")
+    g.FRAME(); g.FRAME()
+    check("wrap: CJK breaks between characters", p.S.input == "hello world again中文中文中文中文中文中"
+          and all(len(line) <= 10 * 3 for line in g.BUF.split("\n")), g.BUF)
+    # a key typed in the frame the rewrap would land must survive (guarded restore)
+    p2 = Panel(SESSION); p2.boot(); h = _field(p2, 70)
+    h.FRAME()
+    h.TYPE("abcdefghij"); h.FRAME()
+    h.TYPE("k"); h.FRAME()          # overflows: a rewrap is pending
+    h.TYPE("l"); h.FRAME()          # typed before it landed: rewrap skipped, recomputed
+    h.FRAME()
+    check("wrap: no key lost while a rewrap is pending", p2.S.input == "abcdefghijkl" and h.BUF == "abcdefghij\nkl",
+          (p2.S.input, h.BUF))
+    # Backspace at the start of a wrapped line deletes the visible character before the break
+    h.BACKSPACE(); h.FRAME()        # removes 'l'
+    h.BACKSPACE(); h.FRAME()        # removes 'k'
+    h.FRAME()
+    check("wrap: text back under the width unwraps", h.BUF == "abcdefghij" and p2.S.input == "abcdefghij", h.BUF)
+    h.TYPE("k"); h.FRAME(); h.FRAME()
+    p2.lua.execute("CUR = 11")       # caret right after the soft break, before 'k'
+    h.BACKSPACE(); h.FRAME(); h.FRAME()
+    check("wrap: Backspace on the invisible break deletes 'j'", p2.S.input == "abcdefghik", p2.S.input)
+    # Shift+Enter newlines are hard: they stay in S.input
+    p2.lua.execute("CUR = #BUF")
+    h.TYPE("\nx"); h.FRAME(); h.FRAME()
+    check("wrap: typed newlines are kept", p2.S.input.endswith("\nx"), p2.S.input)
+    # Enter sends the logical text
+    p2.requests()
+    p2.lua.execute("KEYS = function(b, c) return b, c, true end")
+    h.FRAME()
+    sent = find(p2.requests(), "POST", "/sessions/s1/messages")
+    check("wrap: Enter sends the text without soft breaks", sent and "abcdefghik\nx" in sent[0].body["content"]
+          and "abcdefghij\n" not in sent[0].body["content"], [r.body for r in sent])
+
+
+def test_composer_copy_and_recall():
+    p = Panel(SESSION)
+    p.boot()
+    g = _field(p, 70)
+    g.FRAME()
+    g.TYPE("abcdefghijklmn"); g.FRAME(); g.FRAME()
+    p.m.WR.ss, p.m.WR.se = 0, len(p.m.WR.buf.encode())
+    p.lua.execute("RET.IsKeyChordPressed = function(_, k) return k == (ImGui.Mod_Super | ImGui.Key_C) end")
+    g.FRAME()
+    p.lua.execute("RET.IsKeyChordPressed = nil")
+    check("copy: selection copied without the soft break", g.CLIP == "abcdefghijklmn", g.CLIP)
+    p.requests()
+    p.lua.execute("KEYS = function(b, c) return b, c, true end")
+    g.FRAME(); g.FRAME()
+    check("recall: sent, field empty", p.S.input == "" and g.BUF == "", (p.S.input, g.BUF))
+    p.lua.execute("RET.IsKeyPressed = function(_, k) return k == ImGui.Key_UpArrow end")
+    g.FRAME()
+    p.lua.execute("RET.IsKeyPressed = nil")
+    g.FRAME()
+    check("recall: Up in the empty field brings the last message back", p.S.input == "abcdefghijklmn"
+          and g.BUF == "abcdefghij\nklmn", (p.S.input, g.BUF))
+
+
+def test_composer_ime_commit_and_next_letter():
+    p = Panel(SESSION)
+    p.boot()
+    g = _field(p, 300)
+    g.FRAME()
+    p.S.ime = "women"
+    # one frame: Space committed 我们 and the first letter of the next syllable was typed
+    p.lua.execute("""
+      RET.GetInputQueueCharacter = function(_, i) if i == 0 then return true, 0x6211 elseif i == 1 then return true, 0x4EEC end return false end
+      RET.IsKeyPressed = function(_, k) return k == ImGui.Key_Space or k == ImGui.Key_A + 16 end
+    """)
+    g.TYPE("我们"); g.FRAME()
+    p.lua.execute("RET.GetInputQueueCharacter = nil; RET.IsKeyPressed = nil")
+    check("ime: the letter typed with the commit opens a new composition", p.S.ime == "q", p.S.ime)
+    # English typing: the letter arrives as a character, so it is not pinyin
+    p.S.ime = ""
+    p.lua.execute("""
+      RET.GetInputQueueCharacter = function(_, i) if i == 0 then return true, 113 end return false end
+      RET.IsKeyPressed = function(_, k) return k == ImGui.Key_A + 16 end
+    """)
+    g.TYPE("q"); g.FRAME()
+    p.lua.execute("RET.GetInputQueueCharacter = nil; RET.IsKeyPressed = nil")
+    check("ime: echoed letters are plain typing", p.S.ime == "", p.S.ime)
+
+
 def test_attachment_host_paths():
     p = Panel(SESSION)
     p.boot()
@@ -1875,6 +2003,25 @@ def test_sync_progress():
     bars = p.lua_list(p.lua.globals().BARS)
     check("sync progress: a bar with bytes and files", bars and abs(bars[-1][1] - 0.4) < 1e-9
           and "40 MB of 100 MB" in bars[-1][2] and "3 / 12 files" in bars[-1][2], [list(b.values()) for b in bars])
+
+
+def test_sync_song_is_project_name():
+    if OS_NAME.startswith("Win"):
+        return
+    p, proj = sync_panel()
+    bs = p.m.bandsync
+    _status(p, bound=False, songs=[])
+    p.lua.execute("UI = {}")
+    _click(p, "##none")
+    ui = p.lua_list(p.lua.globals().UI)
+    check("sync share: the song takes the project's name, no name field",
+          bs.SY.song == "Song" and not any(u.name == "InputTextWithHint" for u in ui))
+    p.lua.globals().PROJ_PATH = str(Path(proj).parent / "梅林.RPP")
+    _status(p, bound=False, songs=[])
+    n = len(sync_cmds(p))
+    _click(p, "##lb_sync_submit")
+    check("sync share: a name the server can't take asks for a rename; Submit stays off",
+          bs.SY.song == "" and len(sync_cmds(p)) == n)
 
 
 def test_sync_error_shown():

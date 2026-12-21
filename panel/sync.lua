@@ -87,8 +87,9 @@ local function refresh()
     if type(r.versions) ~= 'table' then r.versions = {} end
     if type(r.changed) ~= 'table' then r.changed = nil end
     SY.st = r
-    if r.bound == false and SY.song == '' then
-      SY.song = clean((path:match('([^/\\]+)%.[Rr][Pp][Pp]$') or ''):gsub('[^%w _.-]', ''))
+    if r.bound == false then
+      local n = clean(path:match('([^/\\]+)%.[Rr][Pp][Pp]$') or ''):sub(1, 64)
+      SY.song = n:match('^[%w][%w _.-]*$') and n or '' -- the server's song-name rule
     end
     if r.bound and SY.conflict and not behind(r) then SY.conflict = nil end
     if r.bound and SY.pull_on_open == path then -- opened from the song list: catch up once if nothing here changed
@@ -487,12 +488,20 @@ local function share_box(K, st, off)
       ImGui.TextColored(ctx, K.dim, 'Only on this computer. Set it up, then Submit shares it with the band as a new song.')
     end
     ImGui.PopTextWrapPos(ctx)
+    -- the band song is called what the project file is called: one name in the cloud and on disk
     K.label('Song', x0, lw)
-    SY.song = input(K, '##syncsong', 'Letters, digits, space, _ . -', SY.song, w - lw)
+    ImGui.AlignTextToFramePadding(ctx)
+    if SY.song ~= '' then
+      ImGui.Text(ctx, SY.song)
+      ImGui.SameLine(ctx, 0, 8)
+      ImGui.TextColored(ctx, K.dim, '(the project\'s name)')
+    else
+      ImGui.TextColored(ctx, K.bad, 'Rename the project to letters, digits, space, _ . - to share it')
+    end
   end)
   if FZ then plugins_box(K) end
   if btn(K, 'submit', 'Submit', true, off or SY.song == '') then
-    run('bind', 'bind ' .. P.q(project()) .. ' --new --song ' .. P.q(clean(SY.song)), function(r)
+    run('bind', 'bind ' .. P.q(project()) .. ' --new --song ' .. P.q(SY.song), function(r)
       if r.error then return end
       SY.proj = project()
       commit()

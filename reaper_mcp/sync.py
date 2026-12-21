@@ -223,8 +223,13 @@ def find_project(arg: str):
         with open(st, encoding="utf-8") as f:
             state = json.load(f)
     state.setdefault("rpp", os.path.basename(path))
-    if state["rpp"] != os.path.basename(path):
-        raise SyncError(f"this folder is bound to {state['rpp']}, not {os.path.basename(path)}")
+    name = os.path.basename(path)
+    if state["rpp"] != name:
+        if os.path.exists(os.path.join(root, state["rpp"])):
+            raise SyncError(f"this folder's band song is {state['rpp']}: open that one, or keep {name} in a folder of its own")
+        state["rpp"] = name  # the project was renamed (or saved under a new name and the old file removed): follow it
+        if state.get("song"):
+            write_state(root, state)
     return root, state
 
 
