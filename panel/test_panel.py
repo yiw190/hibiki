@@ -1705,7 +1705,7 @@ def test_sync_share_open_and_popup_place():
     bs = p.m.bandsync
     p.lua.execute("RET.GetCursorPosX = function() return 0 end")
     p.lua.execute("RET.InvisibleButton = function(_, id) return id == '##chip_sync' end;"
-                  "RET.GetItemRectMin = function() return 30, 500 end;"
+                  "RET.GetItemRectMin = function() return 30, 500 end; RET.GetItemRectMax = function() return 60, 520 end;"
                   "RET.GetWindowPos = function() return 0, 100 end; RET.GetWindowSize = function() return 400, 600 end")
     bs.chip()
     p.lua.execute("RET.InvisibleButton = nil; RET.GetItemRectMax = function() return 60, 520 end")
@@ -1747,6 +1747,16 @@ def test_sync_share_open_and_popup_place():
     check("sync: the song opens in a new tab", p.lua_list(p.lua.globals().CMD_IDS) == [40859]
           and p.lua_list(p.lua.globals().OPENED)[-1] == "noprompt:" + str(other / "Band.RPP"),
           p.lua_list(p.lua.globals().OPENED))
+    p.lua.execute("RET.InvisibleButton = function(_, id) return id == '##chip_sync' end;"
+                  "RET.GetItemRectMin = function() return 30, 110 end; RET.GetItemRectMax = function() return 60, 130 end;"
+                  "RET.GetWindowPos = function() return 0, 100 end; RET.GetWindowSize = function() return 400, 600 end;"
+                  "RET.BeginPopup = function() return false end")
+    p.lua.execute("UI = {}")
+    bs.chip()
+    pos = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "SetNextWindowPos"]
+    check("sync popup: from the header chip it opens downward",
+          len(pos) == 1 and pos[0].args[3] == 134 and pos[0].args[5] == 0 and pos[0].args[6] == 0,
+          [list(u.args.values()) for u in pos])
 
 
 def test_sync_watch():

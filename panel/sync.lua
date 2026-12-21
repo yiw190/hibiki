@@ -255,12 +255,13 @@ function M.chip()
   if SY.busy and SY.busy ~= 'status' then label = SY.busy:gsub('^%l', string.upper) .. '…' end
   local attention = SY.conflict or behind(st) or (st and st.bound and st.lock and not mine(st))
   if P.chip('sync', label, attention and C.accent or C.muted, false) then
-    -- the popup opens upward from the chip and stays inside the panel (a popup reaching outside the panel
-    -- becomes its own OS window)
+    -- the popup opens away from the chip's edge of the panel and stays inside it (a popup reaching outside the
+    -- panel becomes its own OS window)
     local x, y = ImGui.GetItemRectMin(ctx)
+    local _, y2 = ImGui.GetItemRectMax(ctx)
     local wx, wy = ImGui.GetWindowPos(ctx)
-    local ww = ImGui.GetWindowSize(ctx)
-    SY.anchor = { x = x, y = y, wx = wx, wy = wy, ww = ww }
+    local ww, wh = ImGui.GetWindowSize(ctx)
+    SY.anchor = { x = x, y = y, y2 = y2, wx = wx, wy = wy, ww = ww, wh = wh }
     refresh()
     ImGui.OpenPopup(ctx, 'syncpop')
   end
@@ -397,8 +398,14 @@ function M.popup()
   local a = SY.anchor
   if a then
     local w = math.max(220, math.min(380, a.ww - 16))
-    ImGui.SetNextWindowPos(ctx, math.max(a.wx + 8, math.min(a.x, a.wx + a.ww - w - 8)), a.y - 6, ImGui.Cond_Appearing, 0, 1)
-    ImGui.SetNextWindowSizeConstraints(ctx, w, 0, w, math.max(140, a.y - a.wy - 16))
+    local px = math.max(a.wx + 8, math.min(a.x, a.wx + a.ww - w - 8))
+    if a.wh and a.y2 and a.y - a.wy < (a.wh or 0) / 2 then -- chip in the header: open downward
+      ImGui.SetNextWindowPos(ctx, px, a.y2 + 4, ImGui.Cond_Appearing, 0, 0)
+      ImGui.SetNextWindowSizeConstraints(ctx, w, 0, w, math.max(140, a.wy + a.wh - a.y2 - 16))
+    else
+      ImGui.SetNextWindowPos(ctx, px, a.y - 6, ImGui.Cond_Appearing, 0, 1)
+      ImGui.SetNextWindowSizeConstraints(ctx, w, 0, w, math.max(140, a.y - a.wy - 16))
+    end
   end
   if not ImGui.BeginPopup(ctx, 'syncpop') then return end
   if SY.close then SY.close = false; ImGui.CloseCurrentPopup(ctx) end

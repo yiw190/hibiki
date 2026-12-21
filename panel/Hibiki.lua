@@ -305,7 +305,7 @@ local S = {
   greqs = {}, greq_at = 0, gans = {}, card_h = {}, gen = 0,
   files = {}, uploading = false, -- attachments waiting to be sent: { path, name }
 }
-local bandsync -- panel/sync.lua: share the project with the band (Sync chip)
+local bandsync -- panel/sync.lua: share the project with the band (chip next to the agent field)
 local studio -- panel/studio.lua: turn receipts, playback meter, audition rack, Ears (loaded before the first frame)
 local function sval(v) return type(v) == 'string' and v or (type(v) == 'number' and tostring(v)) or nil end
 local function is_acp() return S.agent:sub(1, 4) == 'acp-' end
@@ -1933,6 +1933,7 @@ local function header()
   ImGui.DrawList_AddRectFilled(dl, hx - 4, hy - 4, hx + hw + 4, hy + hh - 4, C.strip, RND_STRIP)
   ImGui.SetCursorScreenPos(ctx, hx + 1, hy + 1)
   agent_picker()
+  if bandsync then ImGui.SameLine(ctx, 0, 6); bandsync.chip() end
   if S.agent ~= '' then
     -- the column's text buttons: Stop (while a reply runs), Chats, New
     local labels = S.active and { 'Stop', 'Chats', 'New' } or { 'Chats', 'New' }
@@ -3277,7 +3278,6 @@ local function frame()
       ImGui.SameLine(ctx, 0, 4)
       context_chip()
       if studio then ImGui.SameLine(ctx, 0, 4); studio.ears_chip() end
-      if bandsync then ImGui.SameLine(ctx, 0, 4); bandsync.chip() end
       local hint = (S.ime and #S.ime > 0) and ('Pinyin: ' .. S.ime) or (studio and studio.hint())
         or (S.uploading and ('Uploading ' .. S.uploading .. (S.uploading == 1 and ' file…' or ' files…')))
         or 'Enter to send'
