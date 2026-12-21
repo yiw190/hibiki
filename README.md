@@ -245,10 +245,6 @@ while a composition is open and shows the pending pinyin under the input.
   to switch (no undo point); when stopped, a click also loops the time selection, which the agent sets to the section
   where the variants differ, so a click is a listen. Hover = the loudness each variant measured while it played.
   **Keep n** deletes the other variants and their tags in one undo step.
-- **Ears.** With a time selection or razor area, **Ears** renders it from the master (≤ 30 s, 24-bit WAV in the
-  panel's private folder, your render settings restored afterwards), reads REAPER's LUFS-I / LUFS-S max / true peak,
-  runs `hibiki ears` (stdlib spectrum: 1/3-octave mid and side, tilt, bands over/under the tilt, stereo, level over
-  time → `.png` + `.md`) and attaches the picture, the summary and the audio to your next message.
 - **Agent rules.** `/remember <rule>` saves a line to your `rules.md` (`/remember off: <id>` switches a
   convention off). Agent settings → Context → Agent rules shows `N defaults (M off) · K yours`; Edit opens
   `defaults.md` and `rules.md`.
@@ -363,7 +359,6 @@ uv run --with lupa python tests/test_bridge_lua.py   # bridge.lua against a fake
 uv run --with lupa python panel/test_panel.py   # chat panel events, sends and cards, fake reaper/ImGui
 python3 gateway/test_gateway.py                      # agent gateway against fake Gamut + fake ACP agent
 python3 tests/test_suite.py                          # setup / doctor / connect / uninstall on a fake HOME
-python3 tests/test_ears.py                           # `hibiki ears` on synthetic WAVs
 uv run --with lupa python scripts/check_syntax.py    # every .lua compiles under Lua 5.4, every .sh parses
 ```
 

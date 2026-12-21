@@ -6,7 +6,6 @@
 --             plays; the last playback becomes a few context lines (loudness, true peak, bands, stereo, per bar)
 --   rack      audition variants tagged by the agent (track P_EXT:hibiki_var = "group/n", or P_EXT:hibiki_fxvar
 --             lines "group/n<TAB>{fx guid}"), switched with numbered buttons or keys 1-9
---   ears      renders the time selection / razor area, measures it (REAPER + `hibiki ears`) and attaches it
 -- Hibiki.lua loads this file with dofile and calls the returned function once with its helpers.
 return function(P)
 local ImGui, ctx, S, C, EXT = P.ImGui, P.ctx, P.S, P.C, P.EXT
@@ -508,131 +507,6 @@ function M.rack_row()
   end
 end
 
----------------------------------------------------------------- ears
-local E = { busy = false, n = 0, pend = {} }
-local MAX_EARS = 30
-local function ears_range()
-  local s, e = reaper.GetSet_LoopTimeRange2(0, false, false, 0, 0, false)
-  if e > s then return s, e, 'time selection' end
-  local lo, hi
-  for i = 0, reaper.CountTracks(0) - 1 do
-    local _, rz = reaper.GetSetMediaTrackInfo_String(reaper.GetTrack(0, i), 'P_RAZOREDITS', '', false)
-    for sa, sb in (rz or ''):gmatch('(%S+) (%S+) %b""') do
-      local a, b = tonumber(sa), tonumber(sb)
-      if a and b and b > a then lo, hi = math.min(lo or a, a), math.max(hi or b, b) end
-    end
-  end
-  if lo then return lo, hi, 'razor area' end
-end
-
-local NUM_KEYS = { 'RENDER_BOUNDSFLAG', 'RENDER_STARTPOS', 'RENDER_ENDPOS', 'RENDER_SETTINGS', 'RENDER_SRATE',
-  'RENDER_CHANNELS', 'RENDER_ADDTOPROJ', 'RENDER_NORMALIZE', 'RENDER_TAILFLAG' }
-local STR_KEYS = { 'RENDER_FILE', 'RENDER_PATTERN', 'RENDER_FORMAT' }
-local WAV24 = 'ZXZhdxgAAQ==' -- "evaw", 24 bit: REAPER's own default WAV sink config
-
-local function render(s, e, dir, name)
-  local saved = { n = {}, s = {} }
-  for _, k in ipairs(NUM_KEYS) do saved.n[k] = reaper.GetSetProjectInfo(0, k, 0, false) end
-  for _, k in ipairs(STR_KEYS) do saved.s[k] = select(2, reaper.GetSetProjectInfo_String(0, k, '', false)) end
-  local wav
-  local ok, err = pcall(function()
-    reaper.GetSetProjectInfo_String(0, 'RENDER_FILE', dir, true)
-    reaper.GetSetProjectInfo_String(0, 'RENDER_PATTERN', name, true)
-    reaper.GetSetProjectInfo_String(0, 'RENDER_FORMAT', WAV24, true)
-    local set = { RENDER_BOUNDSFLAG = 0, RENDER_STARTPOS = s, RENDER_ENDPOS = e, RENDER_SETTINGS = 0, RENDER_SRATE = 48000,
-      RENDER_CHANNELS = 2, RENDER_ADDTOPROJ = 0, RENDER_NORMALIZE = 0, RENDER_TAILFLAG = 0 }
-    for k, v in pairs(set) do reaper.GetSetProjectInfo(0, k, v, true) end
-    local _, targets = reaper.GetSetProjectInfo_String(0, 'RENDER_TARGETS', '', false)
-    wav = (targets or ''):match('[^;]+')
-    if not wav then error('no render target', 0) end -- level 0: no "studio.lua:475:" prefix in the hint
-    if exists(wav) then error(name .. '.wav already exists', 0) end -- REAPER's overwrite prompt would block the bridge
-    reaper.Main_OnCommand(40101, 0) -- media goes offline while REAPER is in the background; a render drops it
-    reaper.Main_OnCommand(42230, 0)
-  end)
-  for k, v in pairs(saved.n) do reaper.GetSetProjectInfo(0, k, v, true) end
-  for k, v in pairs(saved.s) do reaper.GetSetProjectInfo_String(0, k, v, true) end
-  if not ok then return nil, tostring(err) end
-  if not exists(wav) then return nil, 'the render wrote nothing' end
-  return wav
-end
-
-local function measure(wav)
-  local m = {}
-  if not (reaper.PCM_Source_CreateFromFile and reaper.CalculateNormalization) then return m end
-  local src = reaper.PCM_Source_CreateFromFile(wav)
-  if not src then return m end
-  for key, mode in pairs({ lufs_i = 0, peak = 2, tp = 3, lufs_m_max = 4, lufs_s_max = 5 }) do
-    local g = reaper.CalculateNormalization(src, mode, 0, 0, 0)
-    if type(g) == 'number' and g > 0 and g < 1e7 then m[key] = -20 * log10(g) end
-  end
-  reaper.PCM_Source_Destroy(src)
-  return m
-end
-
-function E.run(s, e, what)
-  local cut = e - s > MAX_EARS
-  if cut then e = s + MAX_EARS end
-  E.n = E.n + 1
-  local sep = P.WIN and '\\' or '/'
-  local dir = P.DIR .. 'ears'
-  reaper.RecursiveCreateDirectory(dir, 0)
-  local name = ('ears-%s-%d'):format(os.date('%H%M%S'), E.n)
-  local label = ('bars %s-%s'):format(bar_beat(s), bar_beat(e))
-  local wav, err = render(s, e, dir, name)
-  if not wav then M.note('Ears: ' .. err); return end
-  local m = measure(wav)
-  E.busy, E.at, E.wav, E.label = true, now(), wav, label
-  local args = { 'ears', P.q(wav), '--json', '--label', P.q(label) }
-  for k, flag in pairs({ lufs_i = '--lufs-i', lufs_s_max = '--lufs-s-max', lufs_m_max = '--lufs-m-max', tp = '--tp', peak = '--peak' }) do
-    if m[k] then args[#args + 1] = flag .. (' %.2f'):format(m[k]) end
-  end
-  local function nums()
-    local p = {}
-    if m.lufs_i then p[#p + 1] = ('LUFS-I %.1f'):format(m.lufs_i) end
-    if m.lufs_s_max then p[#p + 1] = ('LUFS-S max %.1f'):format(m.lufs_s_max) end
-    if m.tp then p[#p + 1] = ('true peak %.1f dBTP'):format(m.tp) end
-    return table.concat(p, ' · ')
-  end
-  local base = ('ears: %s (%s%s, %.1f s), rendered from the master: %s'):format(label, what,
-    cut and (', first ' .. MAX_EARS .. ' s') or '', e - s, nums())
-  E.base = base -- M.tick's timeout still sends REAPER's own measurements
-  P.cli('ears', table.concat(args, ' '), function(code, out)
-    if not E.busy or E.wav ~= wav then return end -- timed out earlier (M.tick): the WAV is already attached
-    E.busy = false
-    local r = P.decode(out)
-    local group = 'Ears ' .. label
-    if code == 0 and type(r) == 'table' and r.ok == true and type(r.png) == 'string' then
-      P.add_file(r.png, group)
-      P.add_file(r.md, group)
-      P.add_file(wav, group)
-      local peaks = {}
-      for _, p in ipairs(type(r.peaks_over_tilt) == 'table' and r.peaks_over_tilt or {}) do
-        peaks[#peaks + 1] = tostring(p.band) .. ' +' .. tostring(p.db)
-      end
-      E.pend[#E.pend + 1] = { group = group, text = base .. ('; tilt %s dB/oct; over the tilt: %s; spectrum, stereo and '
-        .. 'levels in the attached .md/.png'):format(tostring(r.tilt_db_per_octave), #peaks > 0 and table.concat(peaks, ', ') or 'none') }
-      M.note('Ears: ' .. label .. ' attached')
-    else
-      P.add_file(wav, group)
-      E.pend[#E.pend + 1] = { group = group, text = base .. '; the WAV is attached (no spectrum: this Hibiki has no `hibiki ears` yet)' }
-      M.note('Ears: ' .. label .. ' attached as audio')
-    end
-  end)
-end
-
-function M.ears_chip()
-  local s, e, what = ears_range()
-  local off = E.busy or not s
-  local clicked = P.chip('ears', E.busy and 'Ears…' or 'Ears', C.muted, false, off)
-  if ImGui.IsItemHovered(ctx) then
-    P.show_tip(E.busy and ('Measuring ' .. (E.label or '') .. '…')
-      or not s and 'No time selection or razor area'
-      or ('%s · bars %s-%s · %.1f s · master%s'):format((what:gsub('^%l', string.upper)), bar_beat(s), bar_beat(e), e - s,
-        e - s > MAX_EARS and (' · first ' .. MAX_EARS .. ' s') or ''))
-  end
-  if clicked then E.run(s, e, what) end
-end
-
 ---------------------------------------------------------------- rules (/remember)
 local BR = { info = nil, at = -math.huge }
 function M.command(text)
@@ -830,20 +704,7 @@ end
 
 ---------------------------------------------------------------- panel hooks
 function M.tick(t)
-  if reaper.GetExtState(EXT, 'open') == 'ears' then -- like open=settings / recover: another script can press Ears
-    reaper.DeleteExtState(EXT, 'open', false)
-    local s, e, what = ears_range()
-    if E.busy then M.note('Ears: still measuring')
-    elseif s then E.run(s, e, what)
-    else M.note('Ears: no time selection or razor area') end
-  end
   read_receipts()
-  if E.busy and now() - E.at > 90 then -- `hibiki ears` never answered (or Recover dropped the job): the WAV alone
-    E.busy = false
-    P.add_file(E.wav, 'Ears ' .. E.label)
-    if E.base then E.pend[#E.pend + 1] = { group = 'Ears ' .. E.label, text = E.base .. '; the WAV is attached (no spectrum)' } end
-    M.note('Ears: ' .. E.label .. ' attached as audio')
-  end
   snap_tick()
   MT.tick()
   local proj = reaper.EnumProjects(-1, '')
@@ -851,16 +712,6 @@ function M.tick(t)
     RK.proj = proj
     RK.scan(); RK.stats, RK.focus = {}, nil
   elseif t - RK.at > 1 then RK.scan() end
-end
-
--- the Ears summaries waiting for the next message (Hibiki.lua sends them alone when Context is off): only those whose
--- attachment chip is still there; removing the chip drops its numbers too
-function M.take_ears()
-  local have, out = {}, {}
-  for _, f in ipairs(S.files) do if f.group then have[f.group] = true end end
-  for _, x in ipairs(E.pend) do if have[x.group] then out[#out + 1] = x.text end end
-  E.pend = {}
-  return #out > 0 and table.concat(out, '\n') or nil
 end
 
 -- extra lines for the REAPER context block (sent with each message)
@@ -873,8 +724,6 @@ function M.context_lines(L)
     L[#L + 1] = ('audition rack "%s": %d variants, playing %s'):format(g.name, g.count,
       cur and ('#' .. cur.n .. ' (' .. cur.label .. ')') or 'none')
   end
-  local p = M.take_ears()
-  if p then L[#L + 1] = p end
 end
 
 local function settings_rows(A, w, x0)
@@ -967,6 +816,6 @@ end
 function M.exit() reaper.SetExtState(EXT, 'turn', '', false) end
 
 if MT.on then pcall(MT.ensure) end
-M._R, M._MT, M._RK, M._E, M._H, M._SV, M._rows = R, MT, RK, E, H, SV, version_rows -- headless tests
+M._R, M._MT, M._RK, M._H, M._SV, M._rows = R, MT, RK, H, SV, version_rows -- headless tests
 return M
 end

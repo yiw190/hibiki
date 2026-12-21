@@ -865,7 +865,7 @@ def agents_add(p: Paths, slugs: list, restart: bool = True) -> None:
 
 # ---------- dev mode: `hibiki use dev|release` ----------
 
-CHECKOUT_FILES = ("reaper_mcp/cli.py", "reaper_mcp/bridge.lua", "reaper_mcp/ears.py", "panel/Hibiki.lua", "panel/context.lua",
+CHECKOUT_FILES = ("reaper_mcp/cli.py", "reaper_mcp/bridge.lua", "panel/Hibiki.lua", "panel/context.lua",
                   "panel/markdown.lua", "panel/studio.lua", "panel/sync.lua", "panel/freeze.lua", "reaper_mcp/sync.py",
                   "panel/Hibiki_Meter.jsfx", "gateway/agent_gateway.py")
 

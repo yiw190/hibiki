@@ -306,7 +306,7 @@ local S = {
   files = {}, uploading = false, -- attachments waiting to be sent: { path, name }
 }
 local bandsync -- panel/sync.lua: share the project with the band (chip next to the agent field)
-local studio -- panel/studio.lua: turn receipts, playback meter, audition rack, Ears (loaded before the first frame)
+local studio -- panel/studio.lua: turn receipts, playback meter, audition rack (loaded before the first frame)
 local function sval(v) return type(v) == 'string' and v or (type(v) == 'number' and tostring(v)) or nil end
 local function is_acp() return S.agent:sub(1, 4) == 'acp-' end
 local function via_gateway() return HOST == HOSTS[1] end
@@ -799,9 +799,6 @@ local function send()
   if S.ctx_level > 0 then
     local ctx_text = CX.context(true)
     payload = CX.CTX_OPEN .. '\n' .. CX.CTX_NOTE .. '\n' .. ctx_text .. '\n' .. CX.CTX_CLOSE .. '\n\n' .. text
-  elseif studio and studio.take_ears then -- Context off: an Ears summary still goes with the message its files go with
-    local e = studio.take_ears()
-    if e then payload = CX.CTX_OPEN .. '\n' .. e .. '\n' .. CX.CTX_CLOSE .. '\n\n' .. text end
   end
   if #S.files == 0 then return deliver(payload, text, text) end
   -- upload the attachments first, then send the message with Gamut's "[Attached files:]" block
@@ -1190,7 +1187,7 @@ do
     REC.job = REC.cli('recover', 'recover --json', finished)
   end
   -- `hibiki use dev`: run the checkout's CLI with the recorded Python. An installed CLI older than dev mode (0.5.0)
-  -- neither forwards nor knows the newer commands (update, ears), so the panel goes to the checkout itself
+  -- neither forwards nor knows the newer commands (update), so the panel goes to the checkout itself
   local function dev_cli()
     local f = io.open(HOME .. '/.config/reaper-mcp/mode.json', 'rb')
     if not f then return nil end
@@ -1572,13 +1569,13 @@ local MD = load_part('markdown.lua', { ImGui = ImGui, ctx = ctx, S = S, C = C, F
 ---------------------------------------------------------------- UI
 -- attachments waiting in the composer (one table: the main chunk is at Lua's 200-local limit)
 local ATT = {}
-function ATT.add(path, group) -- group: files that go and get removed together (one Ears run)
+function ATT.add(path)
   if type(path) ~= 'string' or path == '' then return end
   local f = io.open(path, 'rb')
   if not f then return end
   f:close()
   for _, x in ipairs(S.files) do if x.path == path then return end end
-  S.files[#S.files + 1] = { path = path, name = path:match('[^/\\]+$') or path, group = group }
+  S.files[#S.files + 1] = { path = path, name = path:match('[^/\\]+$') or path }
 end
 function ATT.drop() -- call right after the item that should take dropped files
   if ImGui.BeginDragDropTarget(ctx) then
@@ -3154,7 +3151,7 @@ do
     if ok and type(mod) == 'function' then
       ok, mod = pcall(mod, { ImGui = ImGui, ctx = ctx, S = S, C = C, EXT = EXT, DIR = DIR, WIN = WIN, decode = decode,
         jstr = jstr, q = q, sh = sh, win_bg = win_bg, http_url = http_url, gateway = HOSTS[1], cli = REC.cli,
-        add_file = ATT.add, chip = chip, led_toggle = led_toggle, primary = primary, wrapped = wrapped,
+        chip = chip, led_toggle = led_toggle, primary = primary, wrapped = wrapped,
         show_tip = show_tip, truncate = truncate })
     end
     if ok and type(mod) == 'table' then studio = mod
@@ -3292,25 +3289,10 @@ local function frame()
 
       for _, c in ipairs(cards) do card(c) end
       if studio then studio.rack_row() end
-      do -- attachments waiting to be sent, one chip per file or per group; × removes it
-        local n, seen = 0, {}
-        for i, f in ipairs(S.files) do
-          if not (f.group and seen[f.group]) then
-            if f.group then seen[f.group] = true end
-            n = n + 1
-            if n > 1 then ImGui.SameLine(ctx, 0, 4) end
-            local function mine(x) return x == f or (f.group ~= nil and x.group == f.group) end
-            if chip('file' .. i, (f.group or f.name) .. '  ×', C.text, false) then
-              for j = #S.files, 1, -1 do if mine(S.files[j]) then table.remove(S.files, j) end end
-              break
-            end
-            if ImGui.IsItemHovered(ctx) then
-              local paths = {}
-              for _, x in ipairs(S.files) do if mine(x) then paths[#paths + 1] = x.path end end
-              show_tip(table.concat(paths, '\n'))
-            end
-          end
-        end
+      for i, f in ipairs(S.files) do -- attachments waiting to be sent; × removes one
+        if i > 1 then ImGui.SameLine(ctx, 0, 4) end
+        if chip('file' .. i, f.name .. '  ×', C.text, false) then table.remove(S.files, i); break end
+        if ImGui.IsItemHovered(ctx) then show_tip(f.path) end
       end
       sel_row()
 
@@ -3363,7 +3345,6 @@ local function frame()
       end
       ImGui.SameLine(ctx, 0, 4)
       context_chip()
-      if studio then ImGui.SameLine(ctx, 0, 4); studio.ears_chip() end
       local hint = (S.ime and #S.ime > 0) and ('Pinyin: ' .. S.ime) or (studio and studio.hint())
         or (S.uploading and ('Uploading ' .. S.uploading .. (S.uploading == 1 and ' file…' or ' files…')))
         or 'Enter to send'

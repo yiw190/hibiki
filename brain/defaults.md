@@ -18,7 +18,6 @@ are, new ids are added at the end; `hibiki rules reset <id>` brings the shipped 
   loops it. The panel's Keep deletes the other variants itself. Match the variants' loudness first.
 - [meter-context] "meter" lines in the REAPER context are measured on the master during the user's last playback
   (Hibiki Meter).
-- [ears-files] Files named ears-*.wav/.png/.md are the user's selection rendered from the master and measured for you.
 - [single-dls] Exactly one DLSMusicDevice per project: instances share one synth state and REAPER renders tracks on
   parallel threads, so two crash REAPER. Never duplicate a track holding it or add a second; route parts into the
   one instance by MIDI sends on separate channels. After a crash, check it isn't offline (TrackFX_GetOffline).

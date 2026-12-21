@@ -1501,66 +1501,6 @@ def test_remember_command():
           else (len(opened) == 1 and "defaults.md" in opened[0] and "rules.md" in opened[0]), opened)
 
 
-def test_ears_render_and_attach():
-    p = studio_panel({"ctx_level": "1"})
-    p.lua.execute(r"""
-      PROJ, PROJS = { RENDER_SETTINGS = 1, RENDER_BOUNDSFLAG = 1 }, { RENDER_FILE = '/my/renders', RENDER_PATTERN = 'mix', RENDER_FORMAT = 'b2dnZw==' }
-      reaper.GetSet_LoopTimeRange2 = function() return 10.0, 14.0 end
-      reaper.format_timestr_pos = function(t) return ('%.2f'):format(t) end
-      reaper.GetSetProjectInfo = function(_, k, v, set) if set then PROJ[k] = v end return PROJ[k] or 0 end
-      reaper.GetSetProjectInfo_String = function(_, k, v, set)
-        if k == 'RENDER_TARGETS' then return true, PROJS.RENDER_FILE .. '/' .. PROJS.RENDER_PATTERN .. '.wav' end
-        if set then PROJS[k] = v end
-        return true, PROJS[k] or ''
-      end
-      SEEN = {}
-      reaper.Main_OnCommand = function(id)
-        SEEN[#SEEN + 1] = id
-        if id == 42230 then
-          SEEN.during = { PROJ.RENDER_STARTPOS, PROJ.RENDER_ENDPOS, PROJ.RENDER_SETTINGS, PROJS.RENDER_FORMAT }
-          local f = io.open(PROJS.RENDER_FILE .. '/' .. PROJS.RENDER_PATTERN .. '.wav', 'wb'); f:write('RIFF'); f:close()
-        end
-      end
-      reaper.RecursiveCreateDirectory = function(d) MKDIR(d) end
-      reaper.PCM_Source_CreateFromFile = function() return {} end
-      reaper.CalculateNormalization = function(_, mode) return ({ [0] = 2.5, [3] = 1.1, [5] = 2.0 })[mode] end
-    """)
-    if OS_NAME.startswith("Win"):
-        return  # the render/measure path is the same; the CLI line differs (covered by the recover test)
-    p.lua.execute("RET.InvisibleButton = function(_, id) return id == '##chip_ears' end")
-    p.m.studio.ears_chip()
-    p.lua.execute("RET.InvisibleButton = nil")
-    g = p.lua.globals()
-    seen = p.lua_list(g.SEEN)
-    check("ears: media online, then one render of the selection as the master mix in WAV",
-          seen == [40101, 42230] and g.SEEN.during[1] == 10.0 and g.SEEN.during[2] == 14.0
-          and g.SEEN.during[3] == 0 and g.SEEN.during[4] == "ZXZhdxgAAQ==", seen)
-    check("ears: the project's render settings come back", g.PROJ.RENDER_SETTINGS == 1 and g.PROJS.RENDER_FILE == "/my/renders"
-          and g.PROJS.RENDER_PATTERN == "mix" and g.PROJS.RENDER_FORMAT == "b2dnZw==")
-    cmds = [c for c in p.lua_list(g.CMDS) if " ears " in c]
-    check("ears: `hibiki ears` runs in the background with REAPER's loudness numbers",
-          len(cmds) == 1 and "--lufs-i -7.96" in cmds[0] and "--tp -0.83" in cmds[0] and "--label 'bars 6.1-8.1'" in cmds[0], cmds)
-    base = re.search(r"""> '([^']+ears[^']+)\.out'""", cmds[0]).group(1)
-    wav = re.search(r"ears '([^']+\.wav)'", cmds[0]).group(1)
-    png, md = wav[:-4] + ".png", wav[:-4] + ".md"
-    Path(png).write_bytes(b"png")
-    Path(md).write_text("# Ears")
-    Path(base + ".out").write_text(json.dumps({"ok": True, "png": png, "md": md, "tilt_db_per_octave": -1.2,
-                                               "peaks_over_tilt": [{"band": "3.15k", "db": 4.1}]}))
-    Path(base + ".done").write_text("0")
-    p.m.poll_http()
-    files = p.lua_list(p.S.files)
-    names = [f.name for f in files]
-    check("ears: picture, summary and audio attached as one group", len(names) == 3 and names[0].endswith(".png")
-          and names[2].endswith(".wav") and len({f.group for f in files}) == 1 and files[0].group == "Ears bars 6.1-8.1", names)
-    body = p.m.context(True)[0]
-    check("ears: the next message's context carries the numbers once",
-          "ears: bars 6.1-8.1 (time selection, 4.0 s)" in body and "LUFS-I -8.0" in body and "3.15k +4.1" in body
-          and "ears: bars" not in p.m.context(True)[0], body[-500:])
-
-
-
-
 # ---------------------------------------------------------------- sync.lua
 
 def sync_panel(tmp_proj=True):
