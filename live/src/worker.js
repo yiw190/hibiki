@@ -65,6 +65,10 @@ export default {
     const url = new URL(req.url);
     const p = url.pathname.split("/").filter(Boolean);
 
+    if (env.WEB_PAGE === "off" && p[0] !== "api") // room page switched off; the API (sync, cloud MCP) stays up
+      return new Response("Hibiki Live is offline.\n", {
+        status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+      });
     if (p[0] === "i" || p[0] === "r") {
       return env.ASSETS.fetch(new Request(new URL("/", url), req));
     }
