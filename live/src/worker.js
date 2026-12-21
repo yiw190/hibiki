@@ -212,6 +212,13 @@ export class Room extends DurableObject {
     if (!me) return json({ error: "unauthorized" }, 401);
 
     if (path === "/me") return json({ room, id: me.id, name: me.name, role: me.role });
+    if (path === "/logout" && req.method === "POST") {
+      const h = await sha256(bearer(req, url));
+      this.sql.exec("DELETE FROM tokens WHERE hash = ?", h);
+      // an invite member has one token on the member row: replace it, so this device is signed out too
+      this.sql.exec("UPDATE members SET token_hash = ? WHERE id = ? AND token_hash = ?", await sha256(randomToken(32)), me.id, h);
+      return json({ ok: true });
+    }
     if (path === "/internal/blob" && req.method === "POST") return syncRecordBlob(this, req, me, now);
     if (path.startsWith("/sync/")) return syncDO(this, req, url, path.slice(6), me, room, now);
 

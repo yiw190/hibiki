@@ -29,7 +29,8 @@ python3 admin.py --room my-band members
 ```
 
 Members sign in from the Hibiki panel (grey cloud → Connect) or with
-`hibiki sync login https://<server>/my-band --user sam`. TODO: OAuth / SSO sign-in.
+`hibiki sync login https://<server>/my-band --user sam`; Account → Sign out in the Band window (or
+`hibiki sync logout`) signs that computer out. TODO: OAuth / SSO sign-in.
 
 ## How sync behaves
 

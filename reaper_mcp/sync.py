@@ -399,6 +399,29 @@ def cmd_login(a):
     return 0
 
 
+def cmd_logout(a):
+    """Sign this computer out: the server forgets this device's token, the local sign-in is deleted."""
+    if not os.path.exists(CONFIG):
+        out(a, {"signed_out": False}, "not signed in")
+        return 0
+    cfg = load_config()
+    warn = None
+    try:
+        cli = Client(cfg)
+        cli.base = cfg["url"].rstrip("/") + "/api/rooms/" + cfg["room"]
+        r = cli.req("POST", "/logout", timeout=15)
+        if r.get("error") and r.get("status") != 401:
+            warn = r["error"]
+    except (SyncError, OSError) as e:
+        warn = str(e)
+    os.remove(CONFIG)
+    msg = f"signed out of {cfg.get('room')}"
+    if warn:
+        msg += f" on this computer (the server didn't confirm: {warn})"
+    out(a, {"signed_out": True, "room": cfg.get("room"), "name": cfg.get("name"), "warning": warn}, msg)
+    return 0
+
+
 def cmd_songs(a):
     cli = Client(load_config())
     songs = ok(cli.req("GET", "/songs"))
@@ -439,7 +462,8 @@ def cmd_status(a):
              for s in ok(cli.req("GET", "/songs"))]
     songs.sort(key=lambda s: -s["ts"])  # most recently touched first: a new version or someone starting to edit
     if not state.get("song"):
-        out(a, {"joined": True, "bound": False, "name": cfg.get("name"), "room": cfg.get("room"), "songs": songs},
+        out(a, {"joined": True, "bound": False, "name": cfg.get("name"), "room": cfg.get("room"),
+                "server": cfg.get("url"), "username": cfg.get("username"), "songs": songs},
             "not bound: `hibiki sync bind <project.RPP> --song NAME`")
         return 0
     info = ok(cli.req("GET", cli.song_path(state["song"]) + "?limit=10"))
@@ -447,7 +471,8 @@ def cmd_status(a):
     data = {"joined": True, "bound": True, "song": state["song"], "base": state.get("base", 0), "head": info["head"],
             "editing": others(info.get("editing"), cfg.get("id")), "changed": changed, "versions": info["versions"],
             "mine_editing": any(e.get("memberId") == cfg.get("id") for e in info.get("editing") or []),
-            "me": cfg.get("id"), "name": cfg.get("name"), "rpp": os.path.join(root, state["rpp"]), "songs": songs}
+            "me": cfg.get("id"), "name": cfg.get("name"), "room": cfg.get("room"), "server": cfg.get("url"),
+            "username": cfg.get("username"), "rpp": os.path.join(root, state["rpp"]), "songs": songs}
     text = [f"song {state['song']}: you have v{data['base']}, server v{info['head']}"
             + (" (pull needed)" if info["head"] > data["base"] else "")]
     text += [f"{e['name']} has unpublished changes since {time.strftime('%m-%d %H:%M', time.localtime(e['since'] / 1000))}"
@@ -733,6 +758,8 @@ def parser():
     lg.add_argument("--user", required=True)
     lg.add_argument("--password-file", help="read the password from this file (else stdin, else a prompt)")
     lg.set_defaults(fn=cmd_login)
+    lo = sub.add_parser("logout", help="sign this computer out of the band")
+    lo.set_defaults(fn=cmd_logout)
     j = sub.add_parser("join", help="join a room with an invite link (live room invites)")
     j.add_argument("invite")
     j.add_argument("--name", required=True)

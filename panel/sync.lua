@@ -496,6 +496,37 @@ local function login_box(K, off)
   end)
 end
 
+-- who this computer is signed in as, and Sign out (asks once more first)
+local function account_box(K, st, off)
+  K.section('Account', K.col)
+  K.box('sync_account', K.col, function(w, x0)
+    local host = tostring(st.server or ''):gsub('^https?://', '')
+    local who = tostring(st.name or '?') .. ((st.username or '') ~= '' and (' (' .. tostring(st.username) .. ')') or '')
+    ImGui.AlignTextToFramePadding(ctx)
+    ImGui.Text(ctx, who)
+    ImGui.SameLine(ctx, 0, 8)
+    ImGui.TextColored(ctx, K.dim, P.truncate(host .. '/' .. tostring(st.room or ''), math.max(40, w * 0.45)))
+    ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
+    if not SY.confirm_out then
+      if btn(K, 'signout', 'Sign out', false, off) then SY.confirm_out = true end
+    else
+      ImGui.AlignTextToFramePadding(ctx)
+      ImGui.TextColored(ctx, K.dim, 'Sign this computer out? Your local files stay.')
+      ImGui.SameLine(ctx, 0, 8)
+      if btn(K, 'signout_yes', 'Sign out', true, off) then
+        SY.confirm_out = nil
+        run('logout', 'logout', function(r)
+          if not r.error then SY.note = 'Signed out' .. (r.warning and (' (server: ' .. tostring(r.warning) .. ')') or '') end
+          SY.st = nil
+          refresh()
+        end)
+      end
+      ImGui.SameLine(ctx, 0, 6)
+      if btn(K, 'signout_no', 'Cancel', false, off) then SY.confirm_out = nil end
+    end
+  end)
+end
+
 function M.body(K)
   if not SY.busy and now() - SY.at > OPEN_EVERY then refresh() end
   local st = SY.st
@@ -515,6 +546,7 @@ function M.body(K)
     share_box(K, st, off)
     songs_box(K, st, off)
   end
+  if st and st.joined then account_box(K, st, off) end
   ImGui.PushTextWrapPos(ctx, 0)
   if SY.busy and SY.busy ~= 'status' then ImGui.TextColored(ctx, K.dim, SY.busy:gsub('^%l', string.upper) .. '…') end
   if SY.err then ImGui.TextColored(ctx, K.bad, SY.err) end

@@ -35,6 +35,7 @@ POST /api/rooms/<band>/login        {"username", "password", "device"?}
   401 {"error": "wrong username or password"}
   429 {"error": …}                  too many wrong passwords (the reference server: 5, then 5 minutes)
 GET  /api/rooms/<band>/me           → {"room", "id", "name", "role"}
+POST /api/rooms/<band>/logout       → {"ok": true}   this token stops working (other devices stay signed in)
 ```
 
 - `token` is an opaque bearer token per device: `Authorization: Bearer <token>` on every other call. Signing in on a

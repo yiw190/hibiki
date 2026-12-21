@@ -213,8 +213,19 @@ tok = lambda who: json.load(open(os.path.join(TMP, who, ".config", "reaper-mcp",
 old = tok("bob")
 code, second = http("POST", f"/api/rooms/{ROOM}/login", {"username": creds["bob"]["username"], "password": creds["bob"]["password"]})
 check(code == 200 and http("GET", f"/api/rooms/{ROOM}/me", token=old)[0] == 200, "a second device signs in, the first stays signed in")
+r = run("bob", "logout")
+check(r.get("signed_out") and not r.get("warning") and http("GET", f"/api/rooms/{ROOM}/me", token=old)[0] == 401
+      and http("GET", f"/api/rooms/{ROOM}/me", token=second["token"])[0] == 200
+      and not os.path.exists(os.path.join(TMP, "bob", ".config", "reaper-mcp", "sync.json")),
+      "sign out forgets this device only (the other device stays signed in)")
+check(run("bob", "logout").get("signed_out") is False, "sign out twice: nothing to do")
+inv = admin("invites", {"uses": 1})
+code, j = http("POST", f"/api/rooms/{ROOM}/join", {"name": "Old", "invite": inv["code"]})
+code2, _ = http("POST", f"/api/rooms/{ROOM}/logout", {}, token=j["token"])
+check(code == 200 and code2 == 200 and http("GET", f"/api/rooms/{ROOM}/me", token=j["token"])[0] == 401,
+      "sign out also works for an invite-link member")
 new = admin(f"accounts/{creds['bob']['username']}/password", {})
-check(http("GET", f"/api/rooms/{ROOM}/me", token=old)[0] == 401 and http("GET", f"/api/rooms/{ROOM}/me", token=second["token"])[0] == 401,
+check(http("GET", f"/api/rooms/{ROOM}/me", token=second["token"])[0] == 401,
       "a password reset signs out every device")
 run("bob", "login", BASE + "/" + ROOM, "--user", creds["bob"]["username"], stdin=new["password"] + "\n")
 admin(f"accounts/{creds['bob']['username']}", method="DELETE")

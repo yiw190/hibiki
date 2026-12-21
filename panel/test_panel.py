@@ -1813,6 +1813,26 @@ def test_sync_login():
           and "Sam" in (bs.SY.note or ""), bs.SY.note)
 
 
+def test_sync_logout():
+    if OS_NAME.startswith("Win"):
+        return
+    p, proj = sync_panel()
+    bs = p.m.bandsync
+    _status(p, room="band", server="https://sync.example.com", username="sam")
+    n = len(sync_cmds(p))
+    _click(p, "##lb_sync_signout")
+    check("sync logout: the first click only asks", bs.SY.confirm_out and len(sync_cmds(p)) == n)
+    _click(p, "##lb_sync_signout_no")
+    check("sync logout: Cancel keeps you signed in", not bs.SY.confirm_out and len(sync_cmds(p)) == n)
+    _click(p, "##lb_sync_signout")
+    _click(p, "##lb_sync_signout_yes")
+    cmd = sync_cmds(p)[-1]
+    check("sync logout: Sign out runs `hibiki sync logout`", "sync --json logout >" in cmd, cmd)
+    sync_answer(p, cmd, {"signed_out": True, "room": "band", "name": "Sam"})
+    check("sync logout: the status is re-read (the window then asks to connect)",
+          "status" in sync_cmds(p)[-1] and bs.SY.st is None and bs.SY.note == "Signed out", bs.SY.note)
+
+
 def test_sync_error_shown():
     if OS_NAME.startswith("Win"):
         return
