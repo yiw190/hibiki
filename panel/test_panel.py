@@ -1577,7 +1577,7 @@ def test_sync_chip_and_get():
 
 def _status(p, **kw):
     st = {"joined": True, "bound": True, "song": "Band Song", "base": 4, "head": 4, "editing": [], "changed": [],
-          "versions": [], "me": "m1", "name": "Yitian", "mine_editing": False}
+          "versions": [], "me": "m1", "name": "Sam", "mine_editing": False}
     st.update(kw)
     p.m.bandsync.SY.view = False  # the click below opens the view, which re-reads the status
     p.lua.execute("RET.InvisibleButton = function(_, id) return id == '##chip_sync' end")
@@ -1623,18 +1623,18 @@ def test_sync_editing_publish_and_conflict():
                               "base": 4, "by": "Bob", "changed": ["Song.RPP"]})
     check("sync: a conflict is kept as a choice, not an error", bs.SY.conflict is not None and bs.SY.err is None, bs.SY.err)
     sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Band Song", "base": 4, "head": 5,
-                                      "editing": [], "changed": ["Song.RPP"], "versions": [], "me": "m1", "name": "Yitian",
+                                      "editing": [], "changed": ["Song.RPP"], "versions": [], "me": "m1", "name": "Sam",
                                       "mine_editing": True})
     check("sync: an edited project that is behind is not pulled", "pull" not in sync_cmds(p)[-1])
     _click(p, "##lb_sync_fork")
     cmds = sync_cmds(p)
-    check("sync: Keep as new song forks under a suggested name", ("fork '%s' --song 'Band Song Yitian'" % proj) in cmds[-1],
+    check("sync: Keep as new song forks under a suggested name", ("fork '%s' --song 'Band Song Sam'" % proj) in cmds[-1],
           cmds[-1:])
     sync_answer(p, cmds[-1], {"n": 1, "uploaded": 1, "bytes": 10, "files": 1})
-    check("sync: the fork clears the conflict", bs.SY.conflict is None and "Band Song Yitian" in (bs.SY.note or ""),
+    check("sync: the fork clears the conflict", bs.SY.conflict is None and "Band Song Sam" in (bs.SY.note or ""),
           bs.SY.note)
     sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Band Song", "base": 4, "head": 5,
-                                      "editing": [], "changed": ["Song.RPP"], "versions": [], "me": "m1", "name": "Yitian",
+                                      "editing": [], "changed": ["Song.RPP"], "versions": [], "me": "m1", "name": "Sam",
                                       "mine_editing": True})
     _click(p, "##lb_sync_get")
     check("sync: in a conflict, Get takes the band's version", ("pull '%s'" % proj) in sync_cmds(p)[-1], sync_cmds(p)[-1:])
@@ -1660,7 +1660,7 @@ def test_sync_share_open_and_popup_place():
                   "RET.GetWindowPos = function() return 0, 100 end; RET.GetWindowSize = function() return 400, 600 end")
     bs.chip()
     p.lua.execute("RET.InvisibleButton = nil; RET.GetItemRectMax = function() return 60, 520 end")
-    sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": False, "name": "Yitian", "room": "r",
+    sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": False, "name": "Sam", "room": "r",
                                       "songs": [{"song": "Band Song", "head": 4, "by": "Bob", "ts": 0, "editing": []},
                                                 {"song": "Other", "head": 1, "by": "Ann", "ts": 0,
                                                  "editing": [{"memberId": "m2", "name": "Ann", "since": 0}]}]})
@@ -1679,9 +1679,9 @@ def test_sync_share_open_and_popup_place():
     check("sync: Submit binds and commits version 1", ("commit '%s'" % proj) in sync_cmds(p)[-1], sync_cmds(p)[-1:])
     sync_answer(p, sync_cmds(p)[-1], {"n": 1, "uploaded": 1, "bytes": 1, "files": 1})
     sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Song", "base": 1, "head": 1, "editing": [],
-                                      "changed": [], "versions": [], "me": "m1", "name": "Yitian",
+                                      "changed": [], "versions": [], "me": "m1", "name": "Sam",
                                       "songs": [{"song": "Band Song", "head": 4, "by": "Bob", "ts": 0, "editing": []},
-                                                {"song": "Song", "head": 1, "by": "Yitian", "ts": 0, "editing": []}]})
+                                                {"song": "Song", "head": 1, "by": "Sam", "ts": 0, "editing": []}]})
 
     other = p.tmp / "Hibiki Songs" / "Band Song"
     other.mkdir(parents=True)
@@ -1704,12 +1704,12 @@ def test_sync_share_open_and_popup_place():
     cmds = sync_cmds(p)
     check("sync: the opened older copy checks its status", ("status '%s'" % (other / "Band.RPP")) in cmds[-1], cmds[-1:])
     sync_answer(p, cmds[-1], {"joined": True, "bound": True, "song": "Band Song", "base": 2, "head": 4, "editing": [],
-                              "changed": [], "versions": [], "me": "m1", "name": "Yitian"})
+                              "changed": [], "versions": [], "me": "m1", "name": "Sam"})
     check("sync: opened from the list and untouched, it catches up once",
           ("pull '%s'" % (other / "Band.RPP")) in sync_cmds(p)[-1], sync_cmds(p)[-1:])
     sync_answer(p, sync_cmds(p)[-1], {"n": 4, "by": "Bob", "rpp": str(other / "Band.RPP"), "meta": {}, "downloaded": 1})
     sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Band Song", "base": 2, "head": 4,
-                                      "editing": [], "changed": [], "versions": [], "me": "m1", "name": "Yitian"})
+                                      "editing": [], "changed": [], "versions": [], "me": "m1", "name": "Sam"})
     check("sync: but only once", "status" in sync_cmds(p)[-1] or "editing" in sync_cmds(p)[-1], sync_cmds(p)[-1:])
     p.lua.globals().PROJ_PATH = proj
     bs.tick()
