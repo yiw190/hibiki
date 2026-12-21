@@ -1,13 +1,13 @@
 name = "hibiki-live"
 main = "src/worker.js"
 compatibility_date = "2025-09-01"
-workers_dev = false
-routes = [{ pattern = "live.yitian.wang", custom_domain = true }]
+workers_dev = true   # a *.workers.dev address; set false once you add your own route below
+# routes = [{ pattern = "sync.example.com", custom_domain = true }]   # your own domain (see docs/sync-protocol.md)
 
 [assets]
 directory = "./public"
 binding = "ASSETS"
-run_worker_first = true # the worker sees every request (WEB_PAGE below can switch the page off)
+run_worker_first = true # the worker sees every request (the room page only exists with LIVE_ROOM = "on")
 
 [[durable_objects.bindings]]
 name = "ROOM"
@@ -21,4 +21,7 @@ bucket_name = "hibiki-sync"
 tag = "v1"
 new_sqlite_classes = ["Room"]
 
-# Secrets (wrangler secret put): ADMIN_KEY, optional TURN_KEY_ID + TURN_KEY_API_TOKEN
+# [vars]
+# LIVE_ROOM = "on"   # experimental listening room (web page, WebRTC signalling, chat, stats, TURN); off by default
+
+# Secrets (wrangler secret put): ADMIN_KEY, optional TURN_KEY_ID + TURN_KEY_API_TOKEN (live room only)

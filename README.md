@@ -14,6 +14,7 @@ and mix alongside you, and bring the AI agents you already use. It runs in [REAP
 | `panel/` | Hibiki — chat panel docked in REAPER (ReaImGui) for Gamut, Codex and other ACP agents |
 | `reaper/__startup.lua` | Starts the bridge and the chat panel whenever REAPER launches |
 | `gateway/` | Agent gateway: one local API for the panel in front of Gamut and ACP agents (Codex, …) |
+| `live/` | Reference band sync server (accounts, versions, admin panel) — protocol in `docs/sync-protocol.md`; you run your own |
 | `scripts/` | Remote-host bootstrap (Cloudflare Tunnel) and hot-swap deploy of the bridge — see `docs/remote-host.md` |
 
 [![ci](https://github.com/yiw190/hibiki/actions/workflows/ci.yml/badge.svg)](https://github.com/yiw190/hibiki/actions/workflows/ci.yml)

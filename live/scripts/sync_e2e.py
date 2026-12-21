@@ -1,6 +1,7 @@
-"""Two-member end-to-end test of `hibiki sync` against a local `wrangler dev` (or prod with a test room).
+"""Two-member end-to-end test of `hibiki sync` (accounts, login, versions, editing hints, conflicts) against a local
+`wrangler dev` (or a deployed server with a throwaway room).
 usage: python3 live/scripts/sync_e2e.py http://127.0.0.1:8799 <admin key> [room]"""
-import hashlib, json, os, shutil, subprocess, sys, tempfile, urllib.request
+import hashlib, json, os, shutil, subprocess, sys, tempfile, urllib.error, urllib.request
 
 BASE, KEY = sys.argv[1], sys.argv[2]
 ROOM = sys.argv[3] if len(sys.argv) > 3 else "synctest"
@@ -9,16 +10,34 @@ TMP = tempfile.mkdtemp(prefix="hsync-")
 SONG = "E2E Song %d" % os.getpid()
 
 
-def admin(path, body):
-    r = urllib.request.Request(f"{BASE}/api/admin/rooms/{ROOM}/{path}", data=json.dumps(body).encode(), method="POST",
-                               headers={"authorization": f"Bearer {KEY}", "content-type": "application/json", "user-agent": "hibiki-sync-e2e"})
-    return json.load(urllib.request.urlopen(r))
+def http(method, path, body=None, token=None):
+    h = {"user-agent": "hibiki-sync-e2e"}
+    if body is not None:
+        h["content-type"] = "application/json"
+    if token:
+        h["authorization"] = f"Bearer {token}"
+    r = urllib.request.Request(BASE + path, data=json.dumps(body).encode() if body is not None else None, method=method, headers=h)
+    try:
+        with urllib.request.urlopen(r) as resp:
+            raw = resp.read().decode()
+            return resp.status, (json.loads(raw) if raw.startswith(("{", "[")) else raw)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode()
+        return e.code, (json.loads(raw) if raw.startswith(("{", "[")) else raw)
 
 
-def run(who, *args, ok=True):
+def admin(path, body=None, method="POST"):
+    code, r = http(method, f"/api/admin/rooms/{ROOM}/{path}", body, KEY)
+    if code >= 400:
+        raise SystemExit(f"admin {path}: {code} {r}")
+    return r
+
+
+def run(who, *args, ok=True, stdin=None):
     env = dict(os.environ, HOME=os.path.join(TMP, who), PYTHONPATH=REPO)
+    env.pop("HIBIKI_SYNC_CONFIG", None)
     p = subprocess.run([sys.executable, "-m", "reaper_mcp.cli", "sync", "--json", *args], env=env,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, input=stdin)
     res = json.loads(p.stdout.strip().splitlines()[-1]) if p.stdout.strip() else {}
     if ok and p.returncode:
         raise SystemExit(f"{who} {args} failed: {res} {p.stderr[-500:]}")
@@ -38,10 +57,26 @@ def check(cond, msg):
     print("  ok:", msg)
 
 
-inv = admin("invites", {"uses": 2})["url"].replace("http://live.yitian.wang", BASE).replace("https://live.yitian.wang", BASE)
+# accounts: the admin hands out the band address, a username and a password; members sign in with them
+creds = {}
 for who in ("alice", "bob"):
     os.makedirs(os.path.join(TMP, who))
-    run(who, "join", inv, "--name", who.title())
+    c = admin("accounts", {"username": f"{who}{os.getpid()}", "name": who.title()})
+    check(c["server"].endswith("/" + ROOM) and len(c["password"]) >= 16, f"account for {who}: band address + generated password")
+    creds[who] = c
+    run(who, "login", BASE + "/" + ROOM, "--user", c["username"], stdin=c["password"] + "\n")
+code, r = http("POST", f"/api/admin/rooms/{ROOM}/accounts", {"username": creds["bob"]["username"]}, KEY)
+check(code == 409, "a username can't be taken twice")
+r = run("bob", "login", BASE + "/" + ROOM, "--user", creds["bob"]["username"], ok=False, stdin="wrong-password\n")
+check("wrong username or password" in r["error"], "a wrong password is refused")
+code, me = http("GET", f"/api/rooms/{ROOM}/me", token=json.load(open(os.path.join(TMP, "bob", ".config", "reaper-mcp", "sync.json")))["token"])
+check(code == 200 and me["name"] == "Bob", "a refused login leaves the earlier sign-in alone")
+code, r = http("GET", f"/api/rooms/{ROOM}/ws", token=json.load(open(os.path.join(TMP, "bob", ".config", "reaper-mcp", "sync.json")))["token"])
+check(code == 404, "the live room (experimental) is off by default")
+code, page = http("GET", "/admin/")
+check(code == 200 and "Hibiki admin" in page, "the admin panel is served")
+code, page = http("GET", "/")
+check(code == 503, "no room page while the live room is off")
 
 A = os.path.join(TMP, "alice", "proj")
 os.makedirs(os.path.join(A, "Audio"))
@@ -170,6 +205,25 @@ first = r["rpp"]
 check(os.path.join(TMP, "bob", "Documents", "Hibiki Songs") in first and r.get("n") == 4, "open clones into Hibiki Songs")
 r = run("bob", "open", SONG)
 check(r["rpp"] == first and r["cloned"] is False, "open again reuses that copy")
+
+# admin side: the songs overview, a second device, password reset and removal
+songs = admin("songs", method="GET")
+check(any(s["song"] == SONG and s["head"] >= 4 for s in songs), "the admin panel's songs list")
+tok = lambda who: json.load(open(os.path.join(TMP, who, ".config", "reaper-mcp", "sync.json")))["token"]
+old = tok("bob")
+code, second = http("POST", f"/api/rooms/{ROOM}/login", {"username": creds["bob"]["username"], "password": creds["bob"]["password"]})
+check(code == 200 and http("GET", f"/api/rooms/{ROOM}/me", token=old)[0] == 200, "a second device signs in, the first stays signed in")
+new = admin(f"accounts/{creds['bob']['username']}/password", {})
+check(http("GET", f"/api/rooms/{ROOM}/me", token=old)[0] == 401 and http("GET", f"/api/rooms/{ROOM}/me", token=second["token"])[0] == 401,
+      "a password reset signs out every device")
+run("bob", "login", BASE + "/" + ROOM, "--user", creds["bob"]["username"], stdin=new["password"] + "\n")
+admin(f"accounts/{creds['bob']['username']}", method="DELETE")
+r = run("bob", "songs", ok=False)
+check("unauthorized" in r["error"], "a removed account can't sync any more")
+for i in range(5):
+    http("POST", f"/api/rooms/{ROOM}/login", {"username": creds["alice"]["username"], "password": "nope-nope"})
+code, r = http("POST", f"/api/rooms/{ROOM}/login", {"username": creds["alice"]["username"], "password": creds["alice"]["password"]})
+check(code == 429, "five wrong passwords lock the account for a few minutes")
 
 shutil.rmtree(TMP)
 print("ALL PASS")

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Hibiki Live admin CLI: invites, members, chat, connection-stats summary."""
+"""Hibiki server admin CLI: accounts (username + password per band), members; for the experimental live room also
+invites, chat and a connection-stats summary. The web admin panel at https://<server>/admin/ does the account part.
+Env: HIBIKI_SERVER_URL (https://<server>), HIBIKI_LIVE_ADMIN_KEY (the server's ADMIN_KEY)."""
 import argparse
 import json
 import os
@@ -9,7 +11,7 @@ import time
 import urllib.error
 import urllib.request
 
-BASE = os.environ.get("HIBIKI_LIVE_URL", "https://live.yitian.wang")
+BASE = (os.environ.get("HIBIKI_SERVER_URL") or os.environ.get("HIBIKI_LIVE_URL") or "").rstrip("/")
 KEY = os.environ.get("HIBIKI_LIVE_ADMIN_KEY", "")
 
 
@@ -76,6 +78,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--room", default="studio")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    add = sub.add_parser("add-account", help="create an account; prints the band address, username and password")
+    add.add_argument("username")
+    add.add_argument("--name", help="display name (default: the username)")
+    add.add_argument("--password", help="default: a generated one")
+    reset = sub.add_parser("reset-password", help="new password for an account (signs out its devices)")
+    reset.add_argument("username")
+    reset.add_argument("--password")
+    rm_acct = sub.add_parser("remove-account")
+    rm_acct.add_argument("username")
     inv = sub.add_parser("invite", help="create an invite link")
     inv.add_argument("--uses", type=int, default=10)
     inv.add_argument("--hours", type=int, default=24 * 7)
@@ -96,9 +107,20 @@ def main():
     a = ap.parse_args()
     if not KEY:
         sys.exit("HIBIKI_LIVE_ADMIN_KEY is not set")
+    if not BASE:
+        sys.exit("HIBIKI_SERVER_URL is not set (https://<your server>)")
     r = a.room
 
-    if a.cmd == "invite":
+    def cred(d):
+        print(f"Server:   {d['server']}\nUsername: {d['username']}\nPassword: {d['password']}")
+
+    if a.cmd == "add-account":
+        cred(api("POST", f"{r}/accounts", {"username": a.username, "name": a.name, "password": a.password}))
+    elif a.cmd == "reset-password":
+        cred(api("POST", f"{r}/accounts/{a.username}/password", {"password": a.password}))
+    elif a.cmd == "remove-account":
+        print(api("DELETE", f"{r}/accounts/{a.username}"))
+    elif a.cmd == "invite":
         d = api("POST", f"{r}/invites", {"uses": a.uses, "hours": a.hours, "role": a.role, "note": a.note})
         print(d["url"])
         print(f"{d['role']}, {d['uses']} uses, expires {ts(d['expires'])}")
@@ -109,7 +131,7 @@ def main():
         print(api("DELETE", f"{r}/invites/{a.code}"))
     elif a.cmd == "members":
         for m in api("GET", f"{r}/members"):
-            print(f"{m['id']}  {m['name']:<16} {m['role']:<5} {'ONLINE' if m['online'] else '      '}  last {ts(m['last_seen'])}{'  REVOKED' if m['revoked'] else ''}")
+            print(f"{m['id']}  {m['name']:<16} {m.get('username') or '(invite)':<12} {m['role']:<5} {'ONLINE' if m['online'] else '      '}  last {ts(m['last_seen'])}{'  REVOKED' if m['revoked'] else ''}")
     elif a.cmd == "revoke-member":
         print(api("DELETE", f"{r}/members/{a.id}"))
     elif a.cmd == "online":

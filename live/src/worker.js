@@ -34,6 +34,31 @@ const isAdmin = (req, env) => {
   return !!env.ADMIN_KEY && h.startsWith("Bearer ") && timingSafeEqual(h.slice(7), env.ADMIN_KEY);
 };
 
+// accounts: the admin hands out a band address, a username and a password (TODO: OAuth / SSO sign-in)
+const PBKDF2_ITER = 100000; // the Workers runtime caps PBKDF2 at 100k iterations
+const USER_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+const MAX_FAILS = 5, LOCK_MS = 5 * 60e3;
+const hex = (buf) => [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, "0")).join("");
+async function pbkdf2(password, saltHex, iter = PBKDF2_ITER) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const salt = new Uint8Array(saltHex.match(/../g).map((h) => parseInt(h, 16)));
+  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: iter }, key, 256));
+}
+async function hashPassword(password) {
+  const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+  return `pbkdf2$${PBKDF2_ITER}$${salt}$${await pbkdf2(password, salt)}`;
+}
+async function checkPassword(password, stored) {
+  const [kind, iter, salt, want] = String(stored || "").split("$");
+  if (kind !== "pbkdf2" || !salt || !want) return false;
+  return timingSafeEqual(await pbkdf2(password, salt, Number(iter)), want);
+}
+const newPassword = () => randomToken(12); // 16 chars, ~96 bits
+
+// the live listening room (web page, WebSocket signalling, chat, connection stats, TURN) is experimental: off unless
+// LIVE_ROOM = "on"; accounts, band sync and the admin API don't depend on it
+const liveRoom = (env) => env.LIVE_ROOM === "on";
+
 const bearer = (req, url) => {
   const h = req.headers.get("authorization") || "";
   return h.startsWith("Bearer ") ? h.slice(7) : url.searchParams.get("token") || "";
@@ -65,8 +90,10 @@ export default {
     const url = new URL(req.url);
     const p = url.pathname.split("/").filter(Boolean);
 
-    if (env.WEB_PAGE === "off" && p[0] !== "api") // room page switched off; the API (sync, cloud MCP) stays up
-      return new Response("Hibiki Live is offline.\n", {
+    if (p[0] === "admin" && url.pathname === "/admin") return Response.redirect(new URL("/admin/", url), 301);
+    if (p[0] === "admin") return env.ASSETS.fetch(req); // the admin panel (its API needs ADMIN_KEY)
+    if (!liveRoom(env) && p[0] !== "api") // the experimental room page is off; the API stays up
+      return new Response("Hibiki: the live room is off on this server (experimental; LIVE_ROOM=on).\n", {
         status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
       });
     if (p[0] === "i" || p[0] === "r") {
@@ -112,7 +139,15 @@ export class Room extends DurableObject {
         id INTEGER PRIMARY KEY AUTOINCREMENT, member_id TEXT NOT NULL, name TEXT NOT NULL,
         ts INTEGER NOT NULL, report TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS stats_ts ON stats(ts);
+      CREATE TABLE IF NOT EXISTS tokens (
+        hash TEXT PRIMARY KEY, member_id TEXT NOT NULL, created INTEGER NOT NULL, label TEXT);
     `);
+    const cols = new Set(this.rows("PRAGMA table_info(members)").map((c) => c.name));
+    for (const [c, type] of [["username", "TEXT"], ["pass_hash", "TEXT"], ["fails", "INTEGER NOT NULL DEFAULT 0"],
+      ["locked_until", "INTEGER NOT NULL DEFAULT 0"]]) {
+      if (!cols.has(c)) this.sql.exec(`ALTER TABLE members ADD COLUMN ${c} ${type}`);
+    }
+    this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS members_username ON members(username) WHERE username IS NOT NULL");
     syncSchema(this.sql);
   }
 
@@ -122,7 +157,10 @@ export class Room extends DurableObject {
 
   async memberByToken(token) {
     if (!token) return null;
-    const [m] = this.rows("SELECT * FROM members WHERE token_hash = ? AND revoked = 0", await sha256(token));
+    const h = await sha256(token);
+    const [m] = this.rows(
+      `SELECT * FROM members WHERE revoked = 0 AND (token_hash = ?
+         OR id IN (SELECT member_id FROM tokens WHERE hash = ?))`, h, h);
     return m || null;
   }
 
@@ -150,6 +188,26 @@ export class Room extends DurableObject {
       return json({ room, id, name, role: inv.role, token });
     }
 
+    if (path === "/login" && req.method === "POST") {
+      const b = await req.json().catch(() => ({}));
+      const username = String(b.username || "").trim().toLowerCase();
+      const [m] = this.rows("SELECT * FROM members WHERE username = ? AND revoked = 0", username);
+      if (m && m.locked_until > now) return json({ error: "too many wrong passwords: try again in a few minutes" }, 429);
+      if (!m || !(await checkPassword(String(b.password || ""), m.pass_hash))) {
+        if (m) {
+          const fails = m.fails + 1;
+          this.sql.exec("UPDATE members SET fails = ?, locked_until = ? WHERE id = ?",
+            fails >= MAX_FAILS ? 0 : fails, fails >= MAX_FAILS ? now + LOCK_MS : 0, m.id);
+        }
+        return json({ error: "wrong username or password" }, 401);
+      }
+      const token = randomToken(32);
+      this.sql.exec("INSERT INTO tokens (hash, member_id, created, label) VALUES (?, ?, ?, ?)",
+        await sha256(token), m.id, now, String(b.device || "").slice(0, 80));
+      this.sql.exec("UPDATE members SET fails = 0, locked_until = 0, last_seen = ? WHERE id = ?", now, m.id);
+      return json({ room, id: m.id, name: m.name, role: m.role, username, token });
+    }
+
     const me = await this.memberByToken(bearer(req, url));
     if (!me) return json({ error: "unauthorized" }, 401);
 
@@ -158,6 +216,7 @@ export class Room extends DurableObject {
     if (path.startsWith("/sync/")) return syncDO(this, req, url, path.slice(6), me, room, now);
 
     if (path === "/ws") {
+      if (!liveRoom(this.env)) return json({ error: "the live room is off on this server (experimental)" }, 404);
       if (req.headers.get("upgrade") !== "websocket") return json({ error: "expected websocket" }, 426);
       const others = this.sessions().filter((s) => s.att.id !== me.id);
       if (new Set(others.map((s) => s.att.id)).size >= MAX_ONLINE) return json({ error: "room full" }, 409);
@@ -188,6 +247,45 @@ export class Room extends DurableObject {
   }
 
   async admin(req, url, path, room, now) {
+    // accounts: POST accounts {username, name?, password?} (a password is generated when none is given and shown
+    // once), POST accounts/<username>/password {password?} (signs out every device), DELETE accounts/<username>
+    if (path === "accounts" && req.method === "POST") {
+      const b = await req.json().catch(() => ({}));
+      const username = String(b.username || "").trim().toLowerCase();
+      if (!USER_RE.test(username)) return json({ error: "usernames: a-z 0-9 . _ - (max 32), starting with a letter or digit" }, 400);
+      if (this.rows("SELECT 1 FROM members WHERE username = ?", username).length) return json({ error: "that username exists" }, 409);
+      const password = b.password ? String(b.password) : newPassword();
+      if (password.length < 8) return json({ error: "passwords: at least 8 characters" }, 400);
+      const id = randomToken(9);
+      const name = String(b.name || username).trim().slice(0, 40) || username;
+      this.sql.exec(
+        "INSERT INTO members (id, name, role, token_hash, invite, created, username, pass_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        id, name, b.role === "host" ? "host" : "guest", await sha256(randomToken(32)), null, now, username,
+        await hashPassword(password),
+      );
+      return json({ id, name, username, password, server: `${url.origin}/${room}` });
+    }
+    const acct = path.match(/^accounts\/([a-z0-9._-]+)(\/password)?$/);
+    if (acct) {
+      const [m] = this.rows("SELECT * FROM members WHERE username = ?", acct[1]);
+      if (!m) return json({ error: "no such account" }, 404);
+      if (acct[2] && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const password = b.password ? String(b.password) : newPassword();
+        if (password.length < 8) return json({ error: "passwords: at least 8 characters" }, 400);
+        this.sql.exec("UPDATE members SET pass_hash = ?, fails = 0, locked_until = 0, revoked = 0, token_hash = ? WHERE id = ?",
+          await hashPassword(password), await sha256(randomToken(32)), m.id);
+        this.sql.exec("DELETE FROM tokens WHERE member_id = ?", m.id);
+        return json({ username: m.username, password, server: `${url.origin}/${room}` });
+      }
+      if (!acct[2] && req.method === "DELETE") {
+        this.sql.exec("UPDATE members SET revoked = 1 WHERE id = ?", m.id);
+        this.sql.exec("DELETE FROM tokens WHERE member_id = ?", m.id);
+        for (const s of this.sessions()) if (s.att.id === m.id) s.ws.close(4003, "revoked");
+        return json({ ok: true });
+      }
+    }
+    if (path === "songs" && req.method === "GET") return syncDO(this, req, url, "songs", null, room, now);
     if (path === "invites" && req.method === "POST") {
       const b = await req.json().catch(() => ({}));
       const code = randomToken(12);
@@ -207,7 +305,7 @@ export class Room extends DurableObject {
     }
     if (path === "members") {
       const online = new Set(this.sessions().map((s) => s.att.id));
-      return json(this.rows("SELECT id, name, role, invite, created, last_seen, revoked FROM members ORDER BY created")
+      return json(this.rows("SELECT id, name, username, role, invite, created, last_seen, revoked FROM members ORDER BY created")
         .map((m) => ({ ...m, online: online.has(m.id) })));
     }
     if (path.startsWith("members/") && req.method === "DELETE") {

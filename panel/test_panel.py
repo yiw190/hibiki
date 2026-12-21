@@ -1793,6 +1793,26 @@ def test_sync_watch():
           bs.SY.note == "Bob published version 5: drums" and "status" in sync_cmds(p)[-1], bs.SY.note)
 
 
+def test_sync_login():
+    if OS_NAME.startswith("Win"):
+        return
+    p, proj = sync_panel()
+    bs = p.m.bandsync
+    _status(p, joined=False, bound=False)
+    check("sync login: not signed in, the window asks to connect", bs.title() == "Connect to your band")
+    bs.SY.server, bs.SY.user, bs.SY.password = "https://sync.example.com/band", "sam", "s3cret pass"
+    _click(p, "##lb_sync_login")
+    cmd = sync_cmds(p)[-1]
+    pf = re.search(r"--password-file '([^']+)'", cmd)
+    check("sync login: `hibiki sync login <address> --user`, the password only in a file",
+          "login 'https://sync.example.com/band' --user 'sam'" in cmd and "s3cret" not in cmd and pf
+          and Path(pf.group(1)).read_text() == "s3cret pass", cmd)
+    sync_answer(p, cmd, {"room": "band", "name": "Sam", "username": "sam"})
+    check("sync login: the file is gone, the password cleared, the status re-read",
+          not Path(pf.group(1)).exists() and bs.SY.password == "" and "status" in sync_cmds(p)[-1]
+          and "Sam" in (bs.SY.note or ""), bs.SY.note)
+
+
 def test_sync_error_shown():
     if OS_NAME.startswith("Win"):
         return

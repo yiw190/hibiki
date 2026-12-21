@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Hibiki admin</title>
+<link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+<header>
+  <strong>Hibiki admin</strong>
+  <span id="where" class="muted"></span>
+  <span class="grow"></span>
+  <button id="signOut" hidden>Sign out</button>
+</header>
+
+<main id="gate" class="center">
+  <form id="gateForm" class="card narrow">
+    <h3>Sign in</h3>
+    <label class="field">Band (room)<input id="roomInput" required pattern="[a-z0-9-]{1,32}" autocomplete="off" placeholder="my-band"></label>
+    <label class="field">Admin key<input id="keyInput" type="password" required autocomplete="current-password"></label>
+    <div class="row"><button class="primary">Sign in</button><span id="gateMsg" class="bad"></span></div>
+    <p class="muted small">The admin key is the server's ADMIN_KEY secret. It stays in this tab only.</p>
+  </form>
+</main>
+
+<main id="app" hidden>
+  <section class="card">
+    <h3>New account</h3>
+    <form id="addForm" class="row">
+      <label class="field inline">Username<input id="addUser" required pattern="[a-z0-9][a-z0-9._-]{0,31}" autocomplete="off" placeholder="sam"></label>
+      <label class="field inline">Display name<input id="addName" maxlength="40" autocomplete="off" placeholder="Sam"></label>
+      <label class="field inline">Password<input id="addPass" minlength="8" autocomplete="new-password" placeholder="generated if empty"></label>
+      <button class="primary">Create</button>
+    </form>
+    <div id="cred" class="cred" hidden>
+      <div class="row"><strong id="credTitle"></strong><span class="muted small">Shown once: send it to the member now.</span></div>
+      <pre id="credText" class="mono"></pre>
+      <div class="row"><button id="credCopy">Copy</button><button id="credHide">Done</button></div>
+    </div>
+    <p id="addMsg" class="bad"></p>
+  </section>
+
+  <section class="card">
+    <div class="row"><h3>Members</h3><span class="grow"></span><button id="reload">Reload</button></div>
+    <table>
+      <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Created</th><th>Last seen</th><th>Status</th><th></th></tr></thead>
+      <tbody id="members"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h3>Songs</h3>
+    <table>
+      <thead><tr><th>Song</th><th>Version</th><th>Last published by</th><th>When</th><th>Message</th><th>Editing</th></tr></thead>
+      <tbody id="songs"></tbody>
+    </table>
+  </section>
+
+  <p class="muted small">Accounts are a username and a password handed out here. Sign-in with OAuth / SSO: TODO.</p>
+</main>
+<script src="/admin/admin.js"></script>
+</body>
+</html>

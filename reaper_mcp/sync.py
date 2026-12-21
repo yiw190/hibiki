@@ -41,7 +41,7 @@ def load_config() -> dict:
         with open(CONFIG, encoding="utf-8") as f:
             return json.load(f)
     except FileNotFoundError:
-        raise SyncError("not joined yet: run `hibiki sync join <invite link> --name <your name>`")
+        raise SyncError("not signed in: run `hibiki sync login <band address> --user <name>`")
 
 
 def save_json(path: str, data: dict) -> None:
@@ -330,7 +330,7 @@ def cmd_join(a):
     u = urllib.parse.urlparse(a.invite)
     m = re.match(r"^/i/([a-z0-9-]{1,32})/([A-Za-z0-9_-]+)$", u.path)
     if not m:
-        raise SyncError("expected an invite link like https://live.yitian.wang/i/<room>/<code>")
+        raise SyncError("expected an invite link like https://<server>/i/<room>/<code>")
     url = f"{u.scheme}://{u.netloc}"
     req = urllib.request.Request(
         f"{url}/api/rooms/{m.group(1)}/join", method="POST",
@@ -342,13 +342,60 @@ def cmd_join(a):
             res = json.load(r)
     except urllib.error.HTTPError as e:
         raise SyncError(json.loads(e.read().decode() or "{}").get("error", f"HTTP {e.code}"))
+    cfg = save_membership(url, res)
+    out(a, {"room": cfg["room"], "name": cfg["name"]}, f"joined room {cfg['room']} as {cfg['name']}")
+    return 0
+
+
+def save_membership(url, res):
     cfg = {"url": url, "room": res["room"], "token": res["token"], "name": res["name"], "id": res["id"]}
+    if res.get("username"):
+        cfg["username"] = res["username"]
     save_json(CONFIG, cfg)
     try:
         os.chmod(CONFIG, 0o600)
     except OSError:
         pass
-    out(a, {"room": cfg["room"], "name": cfg["name"]}, f"joined room {cfg['room']} as {cfg['name']}")
+    return cfg
+
+
+def cmd_login(a):
+    """Sign in with the band address, username and password the band's admin handed out (TODO: OAuth / SSO)."""
+    u = urllib.parse.urlparse(a.server.strip())
+    parts = [x for x in u.path.split("/") if x]
+    if parts[:1] in (["r"], ["i"]):
+        parts = parts[1:]
+    if u.scheme not in ("http", "https") or not u.netloc or not parts or not re.match(r"^[a-z0-9-]{1,32}$", parts[0]):
+        raise SyncError("expected the band address from your admin, like https://<server>/<band>")
+    if a.password_file:
+        with open(a.password_file, encoding="utf-8") as f:
+            password = f.read().rstrip("\r\n")
+    elif not sys.stdin.isatty():
+        password = sys.stdin.readline().rstrip("\r\n")
+    else:
+        import getpass
+        password = getpass.getpass("password: ")
+    url = f"{u.scheme}://{u.netloc}"
+    req = urllib.request.Request(
+        f"{url}/api/rooms/{parts[0]}/login", method="POST",
+        data=json.dumps({"username": a.user.strip().lower(), "password": password,
+                         "device": (os.uname().nodename if hasattr(os, "uname") else "")[:80]}).encode(),
+        headers={"content-type": "application/json", "user-agent": UA},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            res = json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read().decode() or "{}").get("error")
+        except ValueError:
+            msg = None
+        raise SyncError(msg or f"the server answered HTTP {e.code}: is this the band address from your admin?")
+    except (urllib.error.URLError, OSError) as e:
+        raise SyncError(f"can't reach {url}: {getattr(e, 'reason', e)}")
+    cfg = save_membership(url, res)
+    out(a, {"room": cfg["room"], "name": cfg["name"], "username": cfg.get("username")},
+        f"signed in to {cfg['room']} as {cfg['name']}")
     return 0
 
 
@@ -382,7 +429,7 @@ def cmd_bind(a):
 def cmd_status(a):
     root, state = find_project(a.project)
     if not os.path.exists(CONFIG):
-        out(a, {"joined": False, "bound": False}, "not joined: `hibiki sync join <invite link> --name <your name>`")
+        out(a, {"joined": False, "bound": False}, "not signed in: `hibiki sync login <band address> --user <name>`")
         return 0
     cfg = load_config()
     cli = Client(cfg)
@@ -681,7 +728,12 @@ def parser():
     ap.add_argument("--json", action="store_true", help="machine-readable output (for the panel)")
     ap.add_argument("-v", "--verbose", action="store_true", help="progress on stderr even with --json")
     sub = ap.add_subparsers(dest="cmd")
-    j = sub.add_parser("join", help="join a room with an invite link (once per computer)")
+    lg = sub.add_parser("login", help="sign in with the band address, username and password from your admin")
+    lg.add_argument("server", help="band address, e.g. https://<server>/<band>")
+    lg.add_argument("--user", required=True)
+    lg.add_argument("--password-file", help="read the password from this file (else stdin, else a prompt)")
+    lg.set_defaults(fn=cmd_login)
+    j = sub.add_parser("join", help="join a room with an invite link (live room invites)")
     j.add_argument("invite")
     j.add_argument("--name", required=True)
     j.set_defaults(fn=cmd_join)

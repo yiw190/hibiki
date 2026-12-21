@@ -12,7 +12,7 @@ local ImGui, ctx, C = P.ImGui, P.ctx, P.C
 local M = {}
 local SY = {
   st = nil, at = -math.huge, proj = nil, busy = nil, busy_at = 0, err = nil, note = nil,
-  invite = '', name = '', song = '', msg = '', force = false,
+  server = '', user = '', password = '', song = '', msg = '', force = false,
   conflict = nil, fork = '', pull_on_open = nil,
   wseq = 0, wready = false, wat = -math.huge, wbusy = false,
 }
@@ -267,7 +267,10 @@ function M.toggle()
   if SY.view then refresh() end
 end
 
-function M.title() return SY.st and SY.st.bound and 'Band' or 'Share this project' end
+function M.title()
+  local st = SY.st
+  return st and st.joined == false and 'Connect to your band' or st and st.bound and 'Band' or 'Share this project'
+end
 
 function M.chip()
   local st = SY.st
@@ -284,7 +287,8 @@ function M.chip()
   end
   if clicked then M.toggle() end
   if ImGui.IsItemHovered(ctx) then
-    local tip = 'Local project (only on this computer): click to share it with the band'
+    local tip = st and st.joined == false and 'Not connected to a band server: click to connect'
+      or 'Local project (only on this computer): click to share it with the band'
     if shared then
       local state = SY.conflict and 'Conflict: open to choose'
         or behind(st) and ('Version ' .. tostring(st.head) .. ' is available')
@@ -303,14 +307,14 @@ local function last_by(st)
 end
 
 -- the window's content, drawn with Hibiki.lua's Agent settings kit (K: section, box, label, light_btn, checkbox, fh,
--- col = content width, text colours). Grey cloud: join / share setup. Green cloud: everything about the song
+-- col = content width, text colours). Grey cloud: connect (sign in) / share setup. Green cloud: everything about the song
 local function btn(K, id, text, on, off)
   return K.light_btn('sync_' .. id, text, ImGui.CalcTextSize(ctx, text) + 20, on, off)
 end
 
-local function input(K, id, hint, v, w)
+local function input(K, id, hint, v, w, flags)
   ImGui.SetNextItemWidth(ctx, w)
-  local _, nv = ImGui.InputTextWithHint(ctx, id, hint, v)
+  local _, nv = ImGui.InputTextWithHint(ctx, id, hint, v, flags)
   return type(nv) == 'string' and nv or v
 end
 
@@ -461,17 +465,33 @@ local function share_box(K, st, off)
   ImGui.Dummy(ctx, 0, 4)
 end
 
-local function join_box(K, off)
-  K.section('Join your band', K.col)
-  K.box('sync_join', K.col, function(w, x0)
-    local lw = 62
-    K.label('Invite', x0, lw)
-    SY.invite = input(K, '##syncinv', 'Invite link', SY.invite, w - lw)
-    K.label('Name', x0, lw)
-    SY.name = input(K, '##syncname', 'Your name', SY.name, w - lw)
+-- not signed in yet: the band's admin hands out a band address, a username and a password (TODO: OAuth / SSO)
+local function login_box(K, off)
+  K.section('Connect to your band', K.col)
+  K.box('sync_login', K.col, function(w, x0)
+    local lw = 72
+    ImGui.PushTextWrapPos(ctx, x0 + w - ImGui.GetWindowPos(ctx))
+    ImGui.TextColored(ctx, K.dim, 'Your band\'s admin gives you the server address, a username and a password.')
+    ImGui.PopTextWrapPos(ctx)
+    K.label('Server', x0, lw)
+    SY.server = input(K, '##syncserver', 'https://server/band', SY.server, w - lw)
+    K.label('Username', x0, lw)
+    SY.user = input(K, '##syncuser', 'Username', SY.user, w - lw)
+    K.label('Password', x0, lw)
+    SY.password = input(K, '##syncpass', 'Password', SY.password, w - lw, ImGui.InputTextFlags_Password)
     ImGui.SetCursorScreenPos(ctx, x0, select(2, ImGui.GetCursorScreenPos(ctx)))
-    if btn(K, 'join', 'Join', true, off or SY.invite == '' or SY.name == '') then
-      run('join', 'join ' .. P.q(clean(SY.invite)) .. ' --name ' .. P.q(clean(SY.name)), function() refresh() end)
+    if btn(K, 'login', 'Connect', true, off or SY.server == '' or SY.user == '' or SY.password == '') then
+      local pf = (P.DIR or '') .. 'sync_login.tmp' -- the password goes by file, never on a command line
+      local f = io.open(pf, 'wb')
+      if not f then SY.err = 'cannot write ' .. pf; return end
+      f:write(SY.password)
+      f:close()
+      run('login', 'login ' .. P.q(clean(SY.server)) .. ' --user ' .. P.q(clean(SY.user)) .. ' --password-file ' .. P.q(pf),
+        function(r)
+          os.remove(pf)
+          if not r.error then SY.password, SY.note = '', 'Connected as ' .. tostring(r.name or SY.user) end
+          refresh()
+        end)
     end
   end)
 end
@@ -485,7 +505,7 @@ function M.body(K)
   elseif not st then
     ImGui.TextColored(ctx, K.dim, SY.busy and 'Checking…' or 'Not checked yet')
   elseif not st.joined then
-    join_box(K, off)
+    login_box(K, off)
   elseif st.bound then
     song_box(K, st, off)
     if FZ then plugins_box(K) end
