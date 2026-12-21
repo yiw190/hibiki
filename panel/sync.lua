@@ -242,8 +242,8 @@ local function watch()
 end
 
 ---------------------------------------------------------------- chip + popup
--- the project's place at a glance: a plain "Local" button, or a filled one with a cloud for a band song
--- (blue: in step with the band, amber: someone else is ahead or editing, red: conflict)
+-- the project's place at a glance: one cloud button next to the agent field, green for a band (synced) project,
+-- grey for a local one. Grey opens the Band window on "share this project", green on everything about the song
 local function draw_cloud(dl, x, cy, col)
   ImGui.DrawList_AddCircleFilled(dl, x + 4, cy + 1.5, 3, col)
   ImGui.DrawList_AddCircleFilled(dl, x + 8.5, cy - 1, 4.5, col)
@@ -254,44 +254,25 @@ end
 function M.chip()
   local st = SY.st
   local shared = st and st.bound
-  local label, fill = 'Local', nil
-  if shared then
-    -- the song's name and the version this copy is at, e.g. "Sync V0 Test v4"; the state rides after it
-    local name = tostring(st.song)
-    if #name > 24 then name = name:sub(1, 23) .. '…' end
-    local here = name .. ' v' .. tostring(st.base or 0)
-    if SY.conflict then label, fill = here .. ' · conflict', C.danger
-    elseif behind(st) then label, fill = here .. ' · v' .. tostring(st.head) .. ' available', C.warn
-    elseif mine(st) then label, fill = here .. ' · editing', C.value
-    elseif st.lock then label, fill = here .. ' · ' .. tostring(st.lock.name) .. ' editing', C.warn
-    else label, fill = here, C.value end
-  end
-  if SY.busy and SY.busy ~= 'status' then label = SY.busy:gsub('^%l', string.upper) .. '…' end
-  local clicked
-  if not shared then
-    clicked = P.chip('sync', label, C.muted, false)
-  else
-    local h = ImGui.GetFrameHeight(ctx) - 2
-    local tw = ImGui.CalcTextSize(ctx, label)
-    local w = tw + 18 + 20
-    clicked = ImGui.InvisibleButton(ctx, '##chip_sync', w, h)
-    local x1, y1 = ImGui.GetItemRectMin(ctx)
-    local dl = ImGui.GetWindowDrawList(ctx)
-    local hot = ImGui.IsItemHovered(ctx)
-    ImGui.DrawList_AddRectFilled(dl, x1, y1, x1 + w, y1 + h, hot and (fill & 0xFFFFFF00 | 0xD8) or fill, 3)
-    draw_cloud(dl, x1 + 7, y1 + h / 2, 0xFFFFFFFF)
-    ImGui.DrawList_AddText(dl, x1 + 27, y1 + (h - ImGui.GetTextLineHeight(ctx)) / 2, 0xFFFFFFFF, label)
-  end
+  local h = ImGui.GetFrameHeight(ctx) - 2
+  local w = h + 8
+  local clicked = ImGui.InvisibleButton(ctx, '##chip_sync', w, h)
+  local x1, y1 = ImGui.GetItemRectMin(ctx)
+  local dl = ImGui.GetWindowDrawList(ctx)
+  if ImGui.IsItemHovered(ctx) or SY.view then ImGui.DrawList_AddRectFilled(dl, x1, y1, x1 + w, y1 + h, C.btn_hover, 3) end
+  draw_cloud(dl, x1 + (w - 17) / 2, y1 + h / 2, shared and C.ok or C.muted)
   if clicked then
     SY.view = not SY.view -- the Band window beside the panel, open until closed (a popup closed on every click)
     if SY.view then refresh() end
   end
   if ImGui.IsItemHovered(ctx) then
-    local tip = 'Local project: only on this computer. Share it, or open a band song'
+    local tip = 'Local project (only on this computer): click to share it with the band'
     if shared then
-      tip = ('Band project %s (synced) · you have version %d · latest is version %d\n%s'):format(st.song, st.base or 0,
-        st.head or 0, st.lock and (mine(st) and 'You are editing' or (tostring(st.lock.name) .. ' is editing'))
-        or 'Nobody is editing')
+      local state = SY.conflict and 'Conflict: open to choose'
+        or behind(st) and ('Version ' .. tostring(st.head) .. ' is available')
+        or (st.lock and (mine(st) and 'You are editing' or (tostring(st.lock.name) .. ' is editing')))
+        or 'Up to date'
+      tip = ('Band project %s, version %d (synced)\n%s'):format(st.song, st.base or 0, state)
     end
     P.show_tip(tip)
   end

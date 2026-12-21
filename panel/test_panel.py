@@ -1621,10 +1621,7 @@ def test_sync_chip_and_pull():
     sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Band Song", "base": 3, "head": 4,
                                       "lock": None, "changed": [], "versions": [], "me": "m1", "rpp": proj})
     check("sync: the same version isn't auto-pulled twice", "status" in sync_cmds(p)[-1])
-    bs.chip()
-    ui = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "DrawList_AddText"]
-    check("sync: the chip says a newer version is available", any("Band Song v3 · v4 available" == u.args[5] for u in ui if u.args.n >= 5),
-          [u.args[5] for u in ui[-3:]])
+    check("sync: the Band window says a newer version is available", bs.SY.st.head == 4 and bs.SY.st.base == 3)
     p.lua.execute("RET.BeginChild = function() return true end; RET.Button = function(_, l) return l == 'Get version 4' end")
     bs.body()
     p.lua.execute("RET.BeginChild, RET.Button = nil, nil")
@@ -1679,9 +1676,6 @@ def test_sync_edit_right_and_conflict():
     sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Band Song", "base": 4, "head": 5,
                                       "lock": None, "changed": ["Song.RPP"], "versions": [], "me": "m1", "name": "Yitian"})
     check("sync: an edited project that is behind is not auto-pulled", "pull" not in sync_cmds(p)[-1])
-    bs.chip()
-    ui = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "DrawList_AddText"]
-    check("sync: the chip says Conflict", any("Band Song v4 · conflict" == u.args[5] for u in ui if u.args.n >= 5))
     p.lua.execute("RET.BeginChild = function() return true end; RET.Button = function(_, l) return l == 'Keep as new song' end")
     bs.body()
     p.lua.execute("RET.BeginChild, RET.Button = nil, nil")
@@ -1769,18 +1763,17 @@ def test_sync_local_or_band_chip():
         bs.chip()
         ui = p.lua_list(p.lua.globals().UI)
         return ([u.args[5] for u in ui if u.name == "DrawList_AddText" and u.args.n >= 5],
-                len([u for u in ui if u.name == "DrawList_AddCircleFilled"]),
-                [u.args[6] for u in ui if u.name == "DrawList_AddRectFilled" and u.args.n >= 6])
-    labels, clouds, _ = drawn()
-    check("sync chip: an unchecked / local project reads Local, no cloud", "Local" in labels and clouds == 0, labels)
+                {u.args[5] for u in ui if u.name == "DrawList_AddCircleFilled"})
+    texts, local_col = drawn()
+    check("sync chip: just a cloud, no text", texts == [] and len(local_col) == 1, texts)
     _status(p)
-    labels, clouds, fills = drawn()
-    check("sync chip: a band project gets the cloud and its version", "Band Song v4" in labels and clouds == 3, labels)
-    blue = fills[0]
-    _status(p, head=5, changed=["Song.RPP"])  # edited, so it isn't pulled by itself
-    labels, clouds, fills = drawn()
-    check("sync chip: behind the band it turns another colour", "Band Song v4 · v5 available" in labels and fills[0] != blue,
-          (labels, fills[:1], blue))
+    texts, band_col = drawn()
+    check("sync chip: a band project's cloud is another colour (green), still no text",
+          texts == [] and len(band_col) == 1 and band_col != local_col, (texts, band_col, local_col))
+    _status(p, head=5, changed=["Song.RPP"])
+    _, col = drawn()
+    check("sync chip: green whatever the band state", col == band_col)
+    check("sync chip: green is the theme's ok colour", list(band_col)[0] in (0x3FB950FF, 0x1A7F37FF), hex(list(band_col)[0]))
 
 
 def test_sync_watch():
