@@ -90,7 +90,9 @@ r = run("bob", "commit", B, "-m", "swap a for c")
 check(r["n"] == 2 and r["uploaded"] == 2, "v2 uploads only the new RPP and c.wav")
 
 open(rpp, "a").write("# alice's unsynced edit\n")
-run("alice", "commit", rpp, "-m", "stale", ok=False)
+r = run("alice", "commit", rpp, "-m", "stale", ok=False)
+check(r.get("conflict") and r["head"] == 2 and r["base"] == 1 and r["by"] == "Bob" and r["changed"] == ["Song.RPP"],
+      "stale commit is a conflict with who/what (panel: discard mine or save as new song)")
 r = run("alice", "pull", rpp)
 check(r["n"] == 2 and r["backup"] and os.path.exists(os.path.join(r["backup"], "Song.RPP")), "Alice's unsynced RPP backed up")
 check(not os.path.exists(os.path.join(A, "Audio", "a.wav")), "a.wav (dropped in v2, unchanged locally) deleted")
@@ -106,6 +108,35 @@ r = run("alice", "pull", rpp)
 check(r["downloaded"] == 1 and sha(os.path.join(A, "Audio", "big take.wav")) == hashlib.sha256(data).hexdigest(), "resumed download")
 r = run("bob", "pull", B)
 check(r["downloaded"] == 0 and not r["backup"], "Bob is already current")
+
+# watch: Bob hears Alice's new version; his own commits stay quiet
+w = subprocess.Popen([sys.executable, "-m", "reaper_mcp.cli", "sync", "--json", "watch", "--every", "4", "--once"],
+                     env=dict(os.environ, HOME=os.path.join(TMP, "bob"), PYTHONPATH=REPO), stdout=subprocess.PIPE, text=True)
+first = w.stdout.readline()
+open(rpp, "a").write("# alice v3\n")
+run("alice", "commit", rpp, "-m", "alice v3")
+r = run("bob", "lock", B, ok=False)
+check("pull before" in r["error"], "Bob can't take the lock while behind")
+run("bob", "pull", B)
+run("bob", "lock", B)
+events = [json.loads(x) for x in w.communicate(timeout=30)[0].splitlines() if x.strip()]
+print("  watch:", events)
+check({"kind": "version", "song": SONG, "n": 3, "by": "Alice", "message": "alice v3"} in events, "watch reports Alice's v3 to Bob")
+check(not any(e.get("by") == "Bob" for e in events), "watch doesn't report Bob's own lock")
+
+# fork: Bob holds the lock, Alice's edit goes out as a new song instead
+open(rpp, "a").write("# alice's idea\n")
+r = run("alice", "commit", rpp, "-m", "idea", ok=False)
+check(r.get("conflict") and r["lock"]["name"] == "Bob", "commit while Bob edits is a conflict naming Bob")
+r = run("alice", "fork", rpp, "--song", SONG + " alt", "-m", "idea")
+check(r["n"] == 1 and r["lock"] is None, "fork commits v1 of the new song and releases its lock")
+r = run("alice", "status", rpp)
+check(r["song"] == SONG + " alt" and r["base"] == 1 and r["changed"] == [], "Alice's folder now follows the new song")
+r = run("alice", "fork", rpp, "--song", SONG, ok=False)
+check("already exists" in r["error"], "fork refuses an existing song name")
+r = run("alice", "status", rpp)
+check(r["song"] == SONG + " alt", "a refused fork leaves the binding alone")
+run("bob", "lock", B, "--release")
 
 shutil.rmtree(TMP)
 print("ALL PASS")

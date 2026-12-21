@@ -58,6 +58,7 @@ reaper = setmetatable({
   EnumProjects = function() return 0, '' end,
   GetProjectName = function() return 'Song.RPP' end,
   GetPlayState = function() return 0 end,
+  IsProjectDirty = function() return DIRTY or 0 end,
   GetCursorPosition = function() return 0.0 end,
   Master_GetTempo = function() return 120.0 end,
   TimeMap_GetTimeSigAtTime = function() return 4, 4, 120.0 end,
@@ -1606,18 +1607,9 @@ def test_sync_chip_and_pull():
           and ("status '%s'" % proj) in cmds[0], cmds)
     sync_answer(p, cmds[0], {"joined": True, "bound": True, "song": "Band Song", "base": 3, "head": 4,
                              "lock": None, "changed": [], "versions": [], "me": "m1", "rpp": proj})
-    check("sync: status lands", bs.SY.st.head == 4 and bs.SY.busy is None)
-    labels = []
-    p.lua.execute("RET.InvisibleButton = nil")
-    bs.chip()
-    ui = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "DrawList_AddText"]
-    check("sync: the chip says the server is ahead", any("v3 · pull" == u.args[5] for u in ui if u.args.n >= 5),
-          [u.args[5] for u in ui[-3:]])
-    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Pull v4' end")
-    bs.popup()
-    p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
+    check("sync: status lands", bs.SY.st.head == 4)
     cmds = sync_cmds(p)
-    check("sync: Pull saves first, then runs `hibiki sync pull`", p.lua.globals().SAVED == 1
+    check("sync: behind and untouched pulls by itself (saves first)", p.lua.globals().SAVED == 1
           and ("pull '%s'" % proj) in cmds[-1], cmds[-1:])
     sync_answer(p, cmds[-1], {"n": 4, "by": "Bob", "message": "bass", "downloaded": 2, "bytes": 10,
                               "deleted": [], "backup": None, "rpp": proj, "meta": {}})
@@ -1627,13 +1619,109 @@ def test_sync_chip_and_pull():
     Path(proj).unlink()
     sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Band Song", "base": 3, "head": 4,
                                       "lock": None, "changed": [], "versions": [], "me": "m1", "rpp": proj})
-    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Pull v4' end")
+    check("sync: the same version isn't auto-pulled twice", "status" in sync_cmds(p)[-1])
+    bs.chip()
+    ui = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "DrawList_AddText"]
+    check("sync: the chip says a newer version is available", any("v4 available" == u.args[5] for u in ui if u.args.n >= 5),
+          [u.args[5] for u in ui[-3:]])
+    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Get v4' end")
     bs.popup()
     p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
     sync_answer(p, sync_cmds(p)[-1], {"n": 4, "by": "Bob", "message": "", "downloaded": 0, "bytes": 0,
                                       "deleted": [], "backup": None, "rpp": proj, "meta": {}})
     check("sync: a pulled project file that isn't on disk is not opened (REAPER's error dialog would block)",
           len(p.lua_list(p.lua.globals().OPENED)) == 1 and "missing" in (bs.SY.err or ""), bs.SY.err)
+
+
+def _status(p, **kw):
+    st = {"joined": True, "bound": True, "song": "Band Song", "base": 4, "head": 4, "lock": None, "changed": [],
+          "versions": [], "me": "m1", "name": "Yitian"}
+    st.update(kw)
+    p.lua.execute("RET.InvisibleButton = function(_, id) return id == '##chip_sync' end")
+    p.m.bandsync.chip()
+    p.lua.execute("RET.InvisibleButton = nil")
+    sync_answer(p, sync_cmds(p)[-1], st)
+
+
+def test_sync_edit_right_and_conflict():
+    if OS_NAME.startswith("Win"):
+        return
+    p, proj = sync_panel()
+    bs = p.m.bandsync
+    _status(p)
+    n = len(sync_cmds(p))
+    bs.tick()
+    check("sync: an untouched current song takes no edit right", len(sync_cmds(p)) == n)
+    p.lua.globals().DIRTY = 1
+    bs.tick()
+    cmds = sync_cmds(p)
+    check("sync: the first edit takes the edit right", ("lock '%s'" % proj) in cmds[-1] and "--release" not in cmds[-1],
+          cmds[-1:])
+    sync_answer(p, cmds[-1], {"lock": {"memberId": "m1", "name": "Yitian", "since": 0}})
+    check("sync: taking it is announced", "editing" in (bs.SY.note or ""), bs.SY.note)
+    sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Band Song", "base": 4, "head": 4,
+                                      "lock": {"memberId": "m1", "name": "Yitian", "since": 0}, "changed": [],
+                                      "versions": [], "me": "m1"})
+    n = len(sync_cmds(p))
+    bs.tick()
+    check("sync: holding it, further edits ask for nothing", len(sync_cmds(p)) == n)
+
+    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Commit v5' end")
+    bs.popup()
+    p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
+    cmds = sync_cmds(p)
+    check("sync: Commit runs `hibiki sync commit`", ("commit '%s'" % proj) in cmds[-1], cmds[-1:])
+    sync_answer(p, cmds[-1], {"error": "server has v5 (Bob), you started from v4", "conflict": True, "head": 5,
+                              "base": 4, "lock": None, "by": "Bob", "changed": ["Song.RPP"]})
+    check("sync: a conflict is kept as a choice, not an error", bs.SY.conflict is not None and bs.SY.err is None, bs.SY.err)
+    sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Band Song", "base": 4, "head": 5,
+                                      "lock": None, "changed": ["Song.RPP"], "versions": [], "me": "m1", "name": "Yitian"})
+    check("sync: an edited project that is behind is not auto-pulled", "pull" not in sync_cmds(p)[-1])
+    bs.chip()
+    ui = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "DrawList_AddText"]
+    check("sync: the chip says Conflict", any("Conflict" == u.args[5] for u in ui if u.args.n >= 5))
+    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Save as new song' end")
+    bs.popup()
+    p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
+    cmds = sync_cmds(p)
+    check("sync: Save as new song forks under a suggested name", ("fork '%s' --song 'Band Song Yitian'" % proj) in cmds[-1],
+          cmds[-1:])
+    sync_answer(p, cmds[-1], {"n": 1, "uploaded": 1, "bytes": 10, "files": 1, "lock": None})
+    check("sync: the fork clears the conflict", bs.SY.conflict is None and "Band Song Yitian" in (bs.SY.note or ""),
+          bs.SY.note)
+    sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Band Song", "base": 4, "head": 5,
+                                      "lock": None, "changed": ["Song.RPP"], "versions": [], "me": "m1", "name": "Yitian"})
+    p.lua.execute("RET.BeginPopup = function() return true end;"
+                  "RET.InvisibleButton = function(_, id) return id == '##chip_syncdrop' end")
+    bs.popup()
+    p.lua.execute("RET.BeginPopup, RET.InvisibleButton = nil, nil")
+    check("sync: Drop mine pulls the band's version", ("pull '%s'" % proj) in sync_cmds(p)[-1], sync_cmds(p)[-1:])
+
+
+def test_sync_watch():
+    if OS_NAME.startswith("Win"):
+        return
+    p, proj = sync_panel()
+    bs = p.m.bandsync
+    _status(p)
+    p.requests()
+    bs.tick()
+    (req,) = [r for r in p.requests() if "/api/hibiki/sync" in r.url]
+    check("sync watch: asks the gateway from the start", req.url.endswith("/api/hibiki/sync?after=0"), req.url)
+    p.reply(req, 200, {"joined": True, "seq": 7, "songs": {}, "error": "",
+                       "events": [{"seq": 7, "kind": "version", "song": "Band Song", "n": 3, "by": "Bob"}]})
+    n = len(sync_cmds(p))
+    check("sync watch: old events only set the cursor", len(sync_cmds(p)) == n and bs.SY.wseq == 7)
+    p.lua.globals().NOW = p.lua.globals().NOW + 4
+    bs.tick()
+    (req,) = [r for r in p.requests() if "/api/hibiki/sync" in r.url]
+    check("sync watch: then asks for what is newer", req.url.endswith("after=7"), req.url)
+    p.reply(req, 200, {"joined": True, "seq": 9, "songs": {}, "error": "",
+                       "events": [{"seq": 8, "kind": "editing", "song": "Other Song", "by": "Bob"},
+                                  {"seq": 9, "kind": "version", "song": "Band Song", "n": 5, "by": "Bob",
+                                   "message": "drums"}]})
+    check("sync watch: this song's new version is shown and the status re-read",
+          bs.SY.note == "Bob shared v5: drums" and "status" in sync_cmds(p)[-1], bs.SY.note)
 
 
 def test_sync_error_shown():

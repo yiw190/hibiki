@@ -3080,7 +3080,7 @@ do
     local ok, mod = pcall(dofile, path)
     if ok and type(mod) == 'function' then
       ok, mod = pcall(mod, { ImGui = ImGui, ctx = ctx, C = C, decode = decode, q = q, cli = REC.cli, chip = chip, here = dir,
-        DIR = DIR,
+        DIR = DIR, http_url = http_url, gateway = HOSTS[1],
         primary = primary, wrapped = wrapped, show_tip = show_tip, truncate = truncate })
     end
     if ok and type(mod) == 'table' then bandsync = mod

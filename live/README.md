@@ -37,5 +37,12 @@ the lock, so a commit only lands as `base + 1` (two people committing from v13: 
   `POST …/blobs/<sha>/mpu` → `PUT …/mpu/<uploadId>/<part>` → `POST …/mpu/<uploadId>/complete`. `GET` supports `Range`.
 - `POST …/sync/blobs/missing {hashes}`, `GET …/sync/songs`, `GET …/sync/songs/<song>`, `GET …/versions/<n|head>`,
   `POST|DELETE …/lock {force}`, `POST …/versions {base, message, files, meta, release}`.
+- Workflow (one straight history per song, one editor at a time, so no branches): the panel pulls a shared project
+  that is behind and untouched, takes the lock on the first edit, and commit releases it. When someone else shared a
+  newer version or holds the lock, `commit` answers `{conflict, head, base, lock, by, changed}` and the panel offers
+  "drop mine" (pull; local files go to `.hibiki/backup`) or "save as new song" (`hibiki sync fork <rpp> --song NAME`).
+- Notifications: the agent gateway polls `GET …/sync/songs` every 15 s, shows a desktop notification for other
+  members' new versions and locks, and serves them to the panel at `GET /api/hibiki/sync?after=<seq>`
+  (`hibiki sync watch` prints the same events).
 - Tests: `python3 scripts/sync_e2e.py http://127.0.0.1:8799 devkey` against `wrangler dev` (two members, 70 MB
-  multipart, stale-base rejection, backup on pull, resumed download).
+  multipart, stale-base rejection as a conflict, backup on pull, resumed download, watch events, fork).

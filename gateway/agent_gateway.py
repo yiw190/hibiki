@@ -29,6 +29,9 @@ Gemini CLI, ...) run as stdio subprocesses and are served under the same routes,
   POST /api/hibiki/brain           {add} | {ensure}  append one rule line (and rewrite the agents' instruction files;
                                                      "off: <id>" must name a default, else 400), or create rules.md
                                                      and defaults.md (seeded) so they can be opened
+  GET  /api/hibiki/sync[?after=<seq>]                band sync watch: {joined, me, seq, events (newer than after),
+                                                     songs, error}. The gateway polls the room's songs every 15 s and
+                                                     shows a macOS notification for other members' versions and locks
 
 Attachments use Gamut's convention: the message ends with "[Attached files:]" and "- <path>" lines. For ACP agents
 the gateway also sends each file as a prompt block (an image block when the agent accepts images, otherwise a
@@ -1191,6 +1194,75 @@ def messages_after(msgs, after):
     return {"full": True, "messages": msgs}
 
 
+class SyncWatch:
+    """Other band members' activity in the `hibiki sync` room, polled in the background so a new version or a taken
+    lock reaches the user even when REAPER isn't open (macOS notification) and the panel learns it within seconds."""
+    EVERY = 15
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.seq = 0
+        self.events = []
+        self.songs = {}
+        self.error = ""
+        self.joined = False
+        self.me = ""
+
+    def snapshot(self, after):
+        with self.lock:
+            return {"joined": self.joined, "me": self.me, "seq": self.seq, "songs": self.songs, "error": self.error,
+                    "events": [e for e in self.events if e["seq"] > after]}
+
+    def run(self):
+        suite()  # puts the tree on sys.path
+        from reaper_mcp import sync
+        prev, room = None, None
+        while True:
+            try:
+                cfg = sync.load_config()
+            except (sync.SyncError, ValueError, OSError):
+                with self.lock:
+                    self.joined, self.songs = False, {}
+                time.sleep(self.EVERY * 4)
+                continue
+            if cfg.get("room") != room:
+                prev, room = None, cfg.get("room")
+            try:
+                cur = sync.room_songs(sync.Client(cfg))
+                err = ""
+            except Exception as e:
+                cur, err = None, str(e)[:300]
+            with self.lock:
+                self.joined, self.me, self.error = True, cfg.get("name", ""), err
+                if cur is not None:
+                    self.songs = cur
+                    for e in (sync.song_events(prev, cur, cfg.get("id"), cfg.get("name", "")) if prev is not None else []):
+                        self.seq += 1
+                        e.update(seq=self.seq, ts=int(time.time() * 1000))
+                        self.events = (self.events + [e])[-50:]
+                        self.notify(e)
+            if cur is not None:
+                prev = cur
+            time.sleep(self.EVERY)
+
+    @staticmethod
+    def notify(e):
+        if sys.platform != "darwin":
+            return
+        if e["kind"] == "version":
+            text = "%s shared v%d%s" % (e["by"], e["n"], (": " + e["message"]) if e.get("message") else "")
+        elif e["kind"] == "editing":
+            text = "%s is editing" % e["by"]
+        else:
+            text = "%s stopped editing (free to edit)" % e["by"]
+        quote = lambda v: '"' + str(v)[:200].replace("\\", "\\\\").replace('"', '\\"') + '"'
+        try:
+            subprocess.Popen(["osascript", "-e", "display notification %s with title %s" % (
+                quote(text), quote("Hibiki · " + e["song"]))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as ex:
+            log("sync notification failed:", repr(ex))
+
+
 class Gateway:
     def __init__(self):
         self.token = load_token()
@@ -1198,6 +1270,7 @@ class Gateway:
         self.installs = Installs()
         self.requests = threading.BoundedSemaphore(MAX_REQUESTS)
         self.streams = threading.BoundedSemaphore(MAX_STREAMS)
+        self.sync = SyncWatch()
         self.reload()
 
     def reap_idle(self, idle=None):
@@ -1382,6 +1455,12 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, out)
 
     def hibiki(self, method, rest):
+        if rest == ["sync"] and method == "GET":
+            try:
+                after = int(self.query("after") or 0)
+            except ValueError:
+                return self.reply(400, {"error": "after must be a number"})
+            return self.reply(200, GW.sync.snapshot(after))
         if rest == ["installable"] and method == "GET":
             out = []
             for key, a in suite().ACP_AGENTS.items():
@@ -1588,6 +1667,7 @@ def main():
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True
     threading.Thread(target=GW.reaper, daemon=True).start()
+    threading.Thread(target=GW.sync.run, daemon=True).start()
 
     def stop(*_):
         GW.shutdown()  # the agents and their MCP servers go with the gateway

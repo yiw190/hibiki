@@ -28,7 +28,9 @@ SKIP_EXT = (".reapeaks", ".rpp-bak", ".rpp-undo", ".tmp", ".part")
 
 
 class SyncError(Exception):
-    pass
+    def __init__(self, msg, **extra):
+        super().__init__(msg)
+        self.extra = extra
 
 
 # ---------------------------------------------------------------- config / http
@@ -314,9 +316,9 @@ def download(cli: Client, h: str, size: int, dest: str):
 
 def out(a, data: dict, text: str):
     if a.json:
-        print(json.dumps(data, ensure_ascii=False))
+        print(json.dumps(data, ensure_ascii=False), flush=True)
     else:
-        print(text)
+        print(text, flush=True)
 
 
 def log_fn(a):
@@ -430,11 +432,15 @@ def cmd_commit(a):
     song = state["song"]
     info = ok(cli.req("GET", cli.song_path(song) + "?limit=1"))
     base = state.get("base", 0)
-    if info["head"] != base:
-        raise SyncError(f"server has v{info['head']}, you started from v{base}: pull first")
     lk = info["lock"]
-    if lk and lk["memberId"] != cfg.get("id"):
-        raise SyncError(f"{lk['name']} holds the lock")
+    if info["head"] != base or (lk and lk["memberId"] != cfg.get("id")):
+        # someone got there first: the panel offers "discard mine and pull" or "save mine as a new song"
+        changed = changed_paths(root, state.get("snapshot", {})) if state.get("snapshot") else None
+        last = (info.get("versions") or [{}])[0]
+        why = (f"server has v{info['head']} ({last.get('name', '?')}), you started from v{base}"
+               if info["head"] != base else f"{lk['name']} is editing this song")
+        raise SyncError(why, conflict=True, head=info["head"], base=base, lock=lk, by=last.get("name"),
+                        changed=changed)
     if not lk:
         ok(cli.req("POST", cli.song_path(song) + "/lock", body={"note": "committing"}))
 
@@ -578,6 +584,67 @@ def cmd_baseline(a):
     return 0
 
 
+def cmd_fork(a):
+    """Save this project as a new song (the way out when someone else committed or holds the lock): the folder is
+    rebound to the new name and committed as its v1; the old song keeps its own history."""
+    root, state = find_project(a.project)
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$", a.song):
+        raise SyncError("song names: letters, digits, space, _ . - (max 64)")
+    cli = Client(load_config())
+    info = ok(cli.req("GET", cli.song_path(a.song) + "?limit=1"))
+    if info["head"] or info["lock"]:
+        raise SyncError(f"a song called {a.song!r} already exists: pick another name")
+    before = dict(state)
+    state.update(song=a.song, base=0, files={})
+    write_state(root, state)
+    a.allow_empty = True
+    try:
+        return cmd_commit(a)
+    except Exception:
+        write_state(root, before)
+        raise
+
+
+def room_songs(cli: Client) -> dict:
+    """{song: {"head", "name", "message", "ts", "lock"}} for the whole room (one cheap request)."""
+    return {s["song"]: s for s in ok(cli.req("GET", "/songs", timeout=20))}
+
+
+def song_events(prev: dict, cur: dict, me: str, my_name: str = "") -> list:
+    """What other members did between two room_songs() readings: new versions, lock taken / released."""
+    ev = []
+    for song, s in cur.items():
+        p = prev.get(song) or {}
+        if (s.get("head") or 0) > (p.get("head") or 0) and s.get("name") != my_name:
+            ev.append({"kind": "version", "song": song, "n": s["head"], "by": s.get("name"), "message": s.get("message") or ""})
+        lk, plk = s.get("lock"), p.get("lock")
+        if lk and (not plk or plk.get("memberId") != lk.get("memberId")) and lk.get("memberId") != me:
+            ev.append({"kind": "editing", "song": song, "by": lk.get("name")})
+        if plk and not lk and plk.get("memberId") != me and (s.get("head") or 0) == (p.get("head") or 0):
+            ev.append({"kind": "released", "song": song, "by": plk.get("name")})
+    return ev
+
+
+def cmd_watch(a):
+    """Print other members' activity as JSON lines (the gateway runs the same loop and shows notifications)."""
+    cfg = load_config()
+    cli = Client(cfg)
+    prev = room_songs(cli)
+    out(a, {"songs": prev}, f"watching room {cfg['room']} ({len(prev)} songs)")
+    while True:
+        time.sleep(a.every)
+        try:
+            cur = room_songs(cli)
+        except (SyncError, OSError) as e:
+            print(json.dumps({"error": str(e)}), flush=True)
+            continue
+        for e in song_events(prev, cur, cfg.get("id"), cfg.get("name", "")):
+            print(json.dumps(e, ensure_ascii=False), flush=True)
+        prev = cur
+        if a.once:
+            return 0
+
+
 def parser():
     ap = argparse.ArgumentParser(prog="hibiki sync", description="share a REAPER project with your band")
     ap.add_argument("--json", action="store_true", help="machine-readable output (for the panel)")
@@ -614,6 +681,18 @@ def parser():
     c.add_argument("--meta", help=argparse.SUPPRESS)  # JSON merged into the version's meta (panel: frozen tracks)
     c.add_argument("--meta-file", help=argparse.SUPPRESS)
     c.set_defaults(fn=cmd_commit)
+    fk = sub.add_parser("fork", help="save the project as a new song (when someone else got there first)")
+    fk.add_argument("project")
+    fk.add_argument("--song", required=True)
+    fk.add_argument("-m", "--message", default="")
+    fk.add_argument("--keep-lock", action="store_true")
+    fk.add_argument("--meta", help=argparse.SUPPRESS)
+    fk.add_argument("--meta-file", help=argparse.SUPPRESS)
+    fk.set_defaults(fn=cmd_fork)
+    w = sub.add_parser("watch", help="print other members' new versions and locks as they happen")
+    w.add_argument("--every", type=float, default=15)
+    w.add_argument("--once", action="store_true", help=argparse.SUPPRESS)
+    w.set_defaults(fn=cmd_watch)
     bl = sub.add_parser("baseline", help=argparse.SUPPRESS)
     bl.add_argument("project")
     bl.set_defaults(fn=cmd_baseline)
@@ -634,7 +713,7 @@ def main(argv: list) -> int:
         return a.fn(a)
     except SyncError as e:
         if a.json:
-            print(json.dumps({"error": str(e)}, ensure_ascii=False))
+            print(json.dumps({"error": str(e), **e.extra}, ensure_ascii=False))
         else:
             print(f"hibiki sync: {e}", file=sys.stderr)
         return 1
