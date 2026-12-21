@@ -138,5 +138,21 @@ r = run("alice", "status", rpp)
 check(r["song"] == SONG + " alt", "a refused fork leaves the binding alone")
 run("bob", "lock", B, "--release")
 
+# share-as-new never takes over an existing song; open reuses a copy or clones into ~/Documents/Hibiki Songs
+C = os.path.join(TMP, "alice", "other")
+os.makedirs(C)
+open(os.path.join(C, "Other.RPP"), "w").write("<REAPER_PROJECT\n>\n")
+r = run("alice", "bind", C, "--new", "--song", SONG, ok=False)
+check("already has a song" in r["error"], "bind --new refuses an existing song name")
+r = run("alice", "status", C)
+check(r["bound"] is False and any(x["song"] == SONG and x["head"] >= 3 for x in r["songs"]),
+      "status lists the room's songs with their version")
+r = run("bob", "open", SONG)
+check(r["rpp"] == os.path.join(B, "Song.RPP") or r["rpp"].endswith("Song.RPP"), "open answers a project file")
+first = r["rpp"]
+check(os.path.join(TMP, "bob", "Documents", "Hibiki Songs") in first and r.get("n") == 3, "open clones into Hibiki Songs")
+r = run("bob", "open", SONG)
+check(r["rpp"] == first and r["cloned"] is False, "open again reuses that copy")
+
 shutil.rmtree(TMP)
 print("ALL PASS")

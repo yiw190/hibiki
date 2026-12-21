@@ -134,7 +134,7 @@ local function commit(fork)
     end
     if not r.error then
       SY.msg, SY.conflict = '', nil
-      if fork then SY.note = 'Saved as ' .. clean(SY.fork) .. ' v1' else SY.note = 'Committed v' .. tostring(r.n) end
+      if fork then SY.note = 'Saved as ' .. clean(SY.fork) .. ', version 1' else SY.note = 'Committed version ' .. tostring(r.n) end
       SY.note = SY.note .. (#meta.frozen > 0 and (' · ' .. #meta.frozen .. ' tracks frozen for others') or '')
       if #meta.stale > 0 then
         SY.err = 'Not rendered (you lack the plugin): ' .. names(meta.stale) .. '. Members without it hear silence there '
@@ -143,6 +143,23 @@ local function commit(fork)
     end
     refresh()
   end)
+end
+
+-- open a pulled / cloned project (here, or in a new tab) and thaw what its version froze for members without a plugin
+local function open_rpp(r, new_tab)
+  if new_tab then reaper.Main_OnCommand(40859, 0) end -- File: New project tab
+  reaper.Main_openProject('noprompt:' .. r.rpp)
+  local frozen = type(r.meta) == 'table' and type(r.meta.frozen) == 'table' and r.meta.frozen or {}
+  if FZ and #frozen > 0 then
+    reaper.PreventUIRefresh(1)
+    local ok, thawed, kept = pcall(FZ.after_pull, frozen)
+    reaper.PreventUIRefresh(-1)
+    if ok and thawed > 0 then
+      reaper.Main_SaveProject(0, false)
+      baseline(r.rpp)
+    end
+    if ok and #kept > 0 then SY.err = 'Kept frozen (plugin not installed here): ' .. table.concat(kept, ', ') end
+  end
 end
 
 local function pull()
@@ -154,24 +171,28 @@ local function pull()
     if type(r.rpp) ~= 'string' or not exists(r.rpp) then
       SY.err = 'pulled, but the project file is missing: ' .. tostring(r.rpp) -- opening it would block REAPER on a dialog
     elseif project() == path then
-      reaper.Main_openProject('noprompt:' .. r.rpp)
-      local frozen = type(r.meta) == 'table' and type(r.meta.frozen) == 'table' and r.meta.frozen or {}
-      if FZ and #frozen > 0 then
-        reaper.PreventUIRefresh(1)
-        local ok, thawed, kept = pcall(FZ.after_pull, frozen)
-        reaper.PreventUIRefresh(-1)
-        if ok and thawed > 0 then
-          reaper.Main_SaveProject(0, false)
-          baseline(r.rpp)
-        end
-        if ok and #kept > 0 then SY.err = 'Kept frozen (plugin not installed here): ' .. table.concat(kept, ', ') end
-      end
+      open_rpp(r)
     else
       SY.err = 'pulled, but another project is active: reopen ' .. path
     end
     SY.conflict = nil
-    SY.note = 'Now at v' .. tostring(r.n) .. (r.backup and ' (your copy is in .hibiki/backup)' or '')
+    SY.note = 'Now at version ' .. tostring(r.n) .. (r.backup and ' (your copy is in .hibiki/backup)' or '')
     refresh()
+  end)
+end
+
+-- a band song in its own folder (reused if it's already here), shown in its own tab
+local function open_song(song)
+  run('open', 'open ' .. P.q(clean(song)), function(r)
+    if r.error then return end
+    if type(r.rpp) ~= 'string' or not exists(r.rpp) then SY.err = 'the song\'s project file is missing'; return end
+    for i = 0, 99 do
+      local pr, path = reaper.EnumProjects(i, '')
+      if not pr then break end
+      if path == r.rpp then reaper.SelectProjectInstance(pr); SY.close = true; return end
+    end
+    open_rpp(r, true)
+    SY.note, SY.close = 'Opened ' .. song, true
   end)
 end
 
@@ -196,7 +217,7 @@ end
 
 local function event_text(e)
   if e.kind == 'version' then
-    return tostring(e.by) .. ' shared v' .. tostring(e.n) .. ((e.message or '') ~= '' and (': ' .. e.message) or '')
+    return tostring(e.by) .. ' shared version ' .. tostring(e.n) .. ((e.message or '') ~= '' and (': ' .. e.message) or '')
   elseif e.kind == 'editing' then return tostring(e.by) .. ' started editing' end
   return tostring(e.by) .. ' stopped editing'
 end
@@ -223,24 +244,30 @@ end
 ---------------------------------------------------------------- chip + popup
 function M.chip()
   local st = SY.st
-  local label = 'Sync'
+  local label = 'Band'
   if st and st.bound then
     if SY.conflict then label = 'Conflict'
-    elseif behind(st) then label = 'v' .. tostring(st.head) .. ' available'
-    elseif mine(st) then label = 'Editing v' .. tostring(st.base or 0)
+    elseif behind(st) then label = 'Version ' .. tostring(st.head) .. ' available'
+    elseif mine(st) then label = 'Editing version ' .. tostring(st.base or 0)
     elseif st.lock then label = tostring(st.lock.name) .. ' editing'
-    else label = 'Band v' .. tostring(st.base or 0) end
+    else label = 'Version ' .. tostring(st.base or 0) end
   end
   if SY.busy and SY.busy ~= 'status' then label = SY.busy:gsub('^%l', string.upper) .. '…' end
   local attention = SY.conflict or behind(st) or (st and st.bound and st.lock and not mine(st))
   if P.chip('sync', label, attention and C.accent or C.muted, false) then
+    -- the popup opens upward from the chip and stays inside the panel (a popup reaching outside the panel
+    -- becomes its own OS window)
+    local x, y = ImGui.GetItemRectMin(ctx)
+    local wx, wy = ImGui.GetWindowPos(ctx)
+    local ww = ImGui.GetWindowSize(ctx)
+    SY.anchor = { x = x, y = y, wx = wx, wy = wy, ww = ww }
     refresh()
     ImGui.OpenPopup(ctx, 'syncpop')
   end
   if ImGui.IsItemHovered(ctx) then
-    local tip = 'Local project: share it with your band'
+    local tip = 'This project is only on this computer. Share it, or open a band song'
     if st and st.bound then
-      tip = ('Shared song %s · you v%d · band v%d\n%s'):format(st.song, st.base or 0, st.head or 0,
+      tip = ('%s · you have version %d · latest is version %d\n%s'):format(st.song, st.base or 0, st.head or 0,
         st.lock and (mine(st) and 'You are editing' or (tostring(st.lock.name) .. ' is editing')) or 'Nobody is editing')
     end
     P.show_tip(tip)
@@ -249,6 +276,7 @@ function M.chip()
 end
 
 local function field(id, hint, v)
+  ImGui.SetNextItemWidth(ctx, -1)
   local _, nv = ImGui.InputTextWithHint(ctx, id, hint, v)
   return type(nv) == 'string' and nv or v
 end
@@ -257,9 +285,123 @@ local function line(text, col)
   if col then ImGui.TextColored(ctx, col, text) else ImGui.Text(ctx, text) end
 end
 
+local function last_by(st)
+  local v = type(st.versions) == 'table' and st.versions[1]
+  return type(v) == 'table' and v.name or nil
+end
+
+-- a shared project: one sentence about where it stands and the one thing to do next
+local function this_song(st, off)
+  ImGui.Text(ctx, st.song)
+  ImGui.SameLine(ctx)
+  line('version ' .. tostring(st.base or 0), C.muted)
+  ImGui.Spacing(ctx)
+  local lk = st.lock
+  if SY.conflict or (edited(st) and (behind(st) or (lk and not mine(st)))) then
+    if behind(st) then
+      P.wrapped((last_by(st) or 'Someone') .. ' shared version ' .. tostring(st.head) .. ' while you were working.', C.accent)
+    else
+      local who = lk and lk.name or (SY.conflict and SY.conflict.lock and SY.conflict.lock.name) or 'Someone'
+      P.wrapped(tostring(who) .. ' is editing this song, so your changes can\'t go in.', C.accent)
+    end
+    P.wrapped('Keep your changes as a new song, or drop them' .. (behind(st) and (' and get version ' .. tostring(st.head)) or '')
+      .. '.', C.muted)
+    if SY.fork == '' then SY.fork = clean(st.song .. ' ' .. tostring(st.name or 'mine')):sub(1, 64) end
+    SY.fork = field('##syncfork', 'New song name', SY.fork)
+    if P.primary('Keep as new song') and not off and SY.fork ~= '' then commit(true) end
+    ImGui.SameLine(ctx, 0, 6)
+    if P.chip('syncdrop', 'Drop mine', C.muted, false, off) then
+      if behind(st) then pull() else SY.conflict = nil; SY.err = 'Undo your changes (or File > Revert) to drop them' end
+    end
+    if ImGui.IsItemHovered(ctx) then P.show_tip('Your files are copied to .hibiki/backup first') end
+  elseif behind(st) then
+    line((last_by(st) or 'The band') .. ' shared version ' .. tostring(st.head) .. '.')
+    if P.primary('Get version ' .. st.head) and not off then pull() end
+  elseif mine(st) then
+    line('You\'re editing. Commit when you\'re done.', C.value)
+    SY.msg = field('##syncmsg', 'What changed', SY.msg)
+    if P.primary('Commit version ' .. tostring((st.head or 0) + 1)) and not off then commit() end
+    ImGui.SameLine(ctx, 0, 6)
+    if P.chip('syncrel', 'Stop editing', C.muted, false, off) then lock(true) end
+    if ImGui.IsItemHovered(ctx) then P.show_tip('Let others edit again without sharing a version') end
+  elseif lk then
+    line(tostring(lk.name) .. ' is editing (' .. age(lk.since) .. ').', C.accent)
+    P.wrapped('You\'ll get their version when they commit.', C.muted)
+    if P.chip('synctake', 'Take over', C.muted, false, off) then lock(false, true) end
+    if ImGui.IsItemHovered(ctx) then P.show_tip('Only if ' .. tostring(lk.name) .. ' forgot to stop editing: '
+      .. 'their unshared work stays on their computer') end
+  else
+    line('You have the latest version.', C.value)
+    P.wrapped('Just start working: the band sees that you\'re editing.', C.muted)
+  end
+  if FZ and ImGui.CollapsingHeader(ctx, 'Plugins everyone has') then
+    local list = FZ.project_plugins()
+    if #list == 0 then line('Only stock plugins in this project', C.muted) end
+    local changed = false
+    local set = FZ.shared_list(0)
+    for _, x in ipairs(list) do
+      local _, on = ImGui.Checkbox(ctx, x.name .. (x.have and '' or '  (not installed here)') .. '##syncsh' .. x.name, x.shared)
+      if on ~= nil and on ~= x.shared then set[x.name] = on or nil; changed = true end
+    end
+    if changed then FZ.set_shared(0, set) end
+    ImGui.TextDisabled(ctx, 'Unticked: their tracks are committed frozen')
+  end
+  if type(st.versions) == 'table' and #st.versions > 0 and ImGui.CollapsingHeader(ctx, 'History') then
+    for _, v in ipairs(st.versions) do
+      line(('Version %d  %s  %s'):format(v.n, tostring(v.name), age(v.ts)), v.n == st.base and C.value or C.muted)
+      if v.message and v.message ~= '' then
+        ImGui.SameLine(ctx)
+        ImGui.Text(ctx, P.truncate(v.message, ImGui.GetContentRegionAvail(ctx) - 4))
+      end
+    end
+  end
+end
+
+-- a project only on this computer: share it under a new name
+local function share(st, off)
+  line('This project is only on this computer.', C.muted)
+  SY.song = field('##syncsong', 'Song name (letters, digits, space, _ . -)', SY.song)
+  if P.primary('Share as new song') and not off and SY.song ~= '' then
+    run('bind', 'bind ' .. P.q(project()) .. ' --new --song ' .. P.q(clean(SY.song)), function(r)
+      if r.error then return end
+      SY.proj = project()
+      commit()
+    end)
+  end
+end
+
+local function song_list(st, off)
+  local list = {}
+  for _, x in ipairs(type(st.songs) == 'table' and st.songs or {}) do
+    if type(x) == 'table' and x.song ~= st.song then list[#list + 1] = x end
+  end
+  if #list == 0 then return end
+  ImGui.Spacing(ctx)
+  ImGui.Separator(ctx)
+  ImGui.TextDisabled(ctx, st.bound and 'Other band songs' or 'Band songs')
+  for i, x in ipairs(list) do
+    local who = type(x.lock) == 'table' and x.lock.name and (tostring(x.lock.name) .. ' editing')
+      or ((x.by or '') ~= '' and ('by ' .. tostring(x.by)) or '')
+    local bw = 52
+    ImGui.AlignTextToFramePadding(ctx)
+    ImGui.Text(ctx, P.truncate(tostring(x.song), ImGui.GetContentRegionAvail(ctx) - bw - 90))
+    ImGui.SameLine(ctx)
+    line(('version %d %s'):format(x.head or 0, who), C.muted)
+    ImGui.SameLine(ctx, 0, 0)
+    ImGui.SetCursorPosX(ctx, ImGui.GetCursorPosX(ctx) + math.max(4, ImGui.GetContentRegionAvail(ctx) - bw))
+    if P.chip('syncopen' .. i, 'Open', C.muted, false, off) then open_song(x.song) end
+  end
+end
+
 function M.popup()
-  ImGui.SetNextWindowSizeConstraints(ctx, 300, 0, 480, 520)
+  local a = SY.anchor
+  if a then
+    local w = math.max(220, math.min(380, a.ww - 16))
+    ImGui.SetNextWindowPos(ctx, math.max(a.wx + 8, math.min(a.x, a.wx + a.ww - w - 8)), a.y - 6, ImGui.Cond_Appearing, 0, 1)
+    ImGui.SetNextWindowSizeConstraints(ctx, w, 0, w, math.max(140, a.y - a.wy - 16))
+  end
   if not ImGui.BeginPopup(ctx, 'syncpop') then return end
+  if SY.close then SY.close = false; ImGui.CloseCurrentPopup(ctx) end
   if not SY.busy and now() - SY.at > OPEN_EVERY then refresh() end
   local st = SY.st
   local off = SY.busy ~= nil
@@ -274,95 +416,13 @@ function M.popup()
     if P.primary('Join') and not off and SY.invite ~= '' and SY.name ~= '' then
       run('join', 'join ' .. P.q(clean(SY.invite)) .. ' --name ' .. P.q(clean(SY.name)), function() refresh() end)
     end
-  elseif not st.bound then
-    ImGui.TextDisabled(ctx, 'Share this project as a song')
-    SY.song = field('##syncsong', 'Song name (letters, digits, space, _ . -)', SY.song)
-    if type(st.songs) == 'table' and #st.songs > 0 then
-      ImGui.TextDisabled(ctx, 'Songs in the room:')
-      for _, s in ipairs(st.songs) do
-        if ImGui.Selectable(ctx, '  ' .. tostring(s) .. '##syncs' .. tostring(s), SY.song == s) then SY.song = s end
-      end
-    end
-    if P.primary('Share') and not off and SY.song ~= '' then
-      run('bind', 'bind ' .. P.q(project()) .. ' --song ' .. P.q(clean(SY.song)), function(r)
-        -- a new song goes up as v1 right away; an existing one is pulled by auto() (local files backed up)
-        if not r.error and (r.head or 0) == 0 then SY.proj = project(); commit() else refresh() end
-      end)
-    end
   else
-    ImGui.Text(ctx, st.song)
-    ImGui.SameLine(ctx)
-    line(('shared · you v%d · band v%d'):format(st.base or 0, st.head or 0), behind(st) and C.accent or C.muted)
-    local lk = st.lock
-    if lk then
-      line(mine(st) and ('You are editing (' .. age(lk.since) .. ')')
-        or (tostring(lk.name) .. ' is editing (' .. age(lk.since) .. ')'), mine(st) and C.value or C.accent)
-    else
-      line('Nobody is editing: your first change makes you the editor', C.muted)
-    end
-    if type(st.changed) == 'table' and #st.changed > 0 then
-      line(#st.changed .. ' changed file' .. (#st.changed == 1 and '' or 's') .. ' since v' .. (st.base or 0), C.muted)
-    end
-    ImGui.Spacing(ctx)
-    local cf = SY.conflict
-    if cf or (edited(st) and (behind(st) or (lk and not mine(st)))) then
-      -- one straight history: someone else's version or edit right wins; mine is either set aside or a new song
-      if behind(st) then
-        P.wrapped('v' .. tostring(st.head) .. ' was shared while you were working. Keep yours as a new song, '
-          .. 'or drop it (a copy stays in .hibiki/backup) and get v' .. tostring(st.head) .. '.', C.accent)
-      else
-        P.wrapped(tostring(lk and lk.name or (cf and cf.lock and cf.lock.name) or 'Someone') .. ' is editing, so your '
-          .. 'changes are a draft. Keep them as a new song, or drop them and wait for their version.', C.accent)
-      end
-      if SY.fork == '' then SY.fork = clean(st.song .. ' ' .. tostring(st.name or 'mine')):sub(1, 64) end
-      SY.fork = field('##syncfork', 'New song name', SY.fork)
-      SY.msg = field('##syncmsg', 'What changed', SY.msg)
-      if P.primary('Save as new song') and not off and SY.fork ~= '' then commit(true) end
-      ImGui.SameLine(ctx, 0, 6)
-      if P.chip('syncdrop', behind(st) and ('Drop mine, get v' .. tostring(st.head)) or 'Drop mine', C.muted, false, off) then
-        if behind(st) then pull() else SY.conflict = nil; SY.err = 'Use File > Revert (or undo) to drop the draft' end
-      end
-    elseif behind(st) then
-      if P.primary('Get v' .. st.head) and not off then pull() end
-    elseif mine(st) then
-      SY.msg = field('##syncmsg', 'What changed', SY.msg)
-      if P.primary('Commit v' .. tostring((st.head or 0) + 1)) and not off then commit() end
-      ImGui.SameLine(ctx, 0, 6)
-      if P.chip('syncrel', 'Stop editing', C.muted, false, off) then lock(true) end
-      if ImGui.IsItemHovered(ctx) then P.show_tip('Give the edit right back without sharing a version') end
-    elseif not lk then
-      if P.chip('synctake', 'Edit', C.muted, false, off) then lock(false) end
-    else
-      if P.chip('synctake', 'Take over from ' .. tostring(lk.name), C.muted, false, off) then lock(false, true) end
-      if ImGui.IsItemHovered(ctx) then P.show_tip('Only if ' .. tostring(lk.name) .. ' forgot to stop editing: '
-        .. 'their unshared work stays on their computer') end
-    end
-    if FZ and ImGui.CollapsingHeader(ctx, 'Plugins everyone has') then
-      local list = FZ.project_plugins()
-      if #list == 0 then line('Only stock plugins in this project', C.muted) end
-      local changed = false
-      local set = FZ.shared_list(0)
-      for _, x in ipairs(list) do
-        local _, on = ImGui.Checkbox(ctx, x.name .. (x.have and '' or '  (not installed here)') .. '##syncsh' .. x.name, x.shared)
-        if on ~= nil and on ~= x.shared then set[x.name] = on or nil; changed = true end
-      end
-      if changed then FZ.set_shared(0, set) end
-      ImGui.TextDisabled(ctx, 'Unticked: their tracks are committed frozen')
-    end
-    if type(st.versions) == 'table' and #st.versions > 0 then
-      ImGui.Separator(ctx)
-      for _, v in ipairs(st.versions) do
-        line(('v%d  %s  %s'):format(v.n, tostring(v.name), age(v.ts)), v.n == st.base and C.value or C.muted)
-        if v.message and v.message ~= '' then
-          ImGui.SameLine(ctx)
-          ImGui.Text(ctx, P.truncate(v.message, ImGui.GetContentRegionAvail(ctx) - 4))
-        end
-      end
-    end
+    if st.bound then this_song(st, off) else share(st, off) end
+    song_list(st, off)
   end
   if SY.busy and SY.busy ~= 'status' then line(SY.busy:gsub('^%l', string.upper) .. '…', C.muted) end
   if SY.err then P.wrapped(SY.err, C.accent) end
-  if SY.note and not SY.err then line(SY.note, C.value) end
+  if SY.note and not SY.err then P.wrapped(SY.note, C.value) end
   ImGui.EndPopup(ctx)
 end
 

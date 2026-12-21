@@ -1250,7 +1250,7 @@ class SyncWatch:
         if sys.platform != "darwin":
             return
         if e["kind"] == "version":
-            text = "%s shared v%d%s" % (e["by"], e["n"], (": " + e["message"]) if e.get("message") else "")
+            text = "%s shared version %d%s" % (e["by"], e["n"], (": " + e["message"]) if e.get("message") else "")
         elif e["kind"] == "editing":
             text = "%s is editing" % e["by"]
         else:

@@ -1622,9 +1622,9 @@ def test_sync_chip_and_pull():
     check("sync: the same version isn't auto-pulled twice", "status" in sync_cmds(p)[-1])
     bs.chip()
     ui = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "DrawList_AddText"]
-    check("sync: the chip says a newer version is available", any("v4 available" == u.args[5] for u in ui if u.args.n >= 5),
+    check("sync: the chip says a newer version is available", any("Version 4 available" == u.args[5] for u in ui if u.args.n >= 5),
           [u.args[5] for u in ui[-3:]])
-    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Get v4' end")
+    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Get version 4' end")
     bs.popup()
     p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
     sync_answer(p, sync_cmds(p)[-1], {"n": 4, "by": "Bob", "message": "", "downloaded": 0, "bytes": 0,
@@ -1666,7 +1666,7 @@ def test_sync_edit_right_and_conflict():
     bs.tick()
     check("sync: holding it, further edits ask for nothing", len(sync_cmds(p)) == n)
 
-    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Commit v5' end")
+    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Commit version 5' end")
     bs.popup()
     p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
     cmds = sync_cmds(p)
@@ -1680,11 +1680,11 @@ def test_sync_edit_right_and_conflict():
     bs.chip()
     ui = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "DrawList_AddText"]
     check("sync: the chip says Conflict", any("Conflict" == u.args[5] for u in ui if u.args.n >= 5))
-    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Save as new song' end")
+    p.lua.execute("RET.BeginPopup = function() return true end; RET.Button = function(_, l) return l == 'Keep as new song' end")
     bs.popup()
     p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
     cmds = sync_cmds(p)
-    check("sync: Save as new song forks under a suggested name", ("fork '%s' --song 'Band Song Yitian'" % proj) in cmds[-1],
+    check("sync: Keep as new song forks under a suggested name", ("fork '%s' --song 'Band Song Yitian'" % proj) in cmds[-1],
           cmds[-1:])
     sync_answer(p, cmds[-1], {"n": 1, "uploaded": 1, "bytes": 10, "files": 1, "lock": None})
     check("sync: the fork clears the conflict", bs.SY.conflict is None and "Band Song Yitian" in (bs.SY.note or ""),
@@ -1696,6 +1696,57 @@ def test_sync_edit_right_and_conflict():
     bs.popup()
     p.lua.execute("RET.BeginPopup, RET.InvisibleButton = nil, nil")
     check("sync: Drop mine pulls the band's version", ("pull '%s'" % proj) in sync_cmds(p)[-1], sync_cmds(p)[-1:])
+
+
+def test_sync_share_open_and_popup_place():
+    if OS_NAME.startswith("Win"):
+        return
+    p, proj = sync_panel()
+    bs = p.m.bandsync
+    p.lua.execute("RET.GetCursorPosX = function() return 0 end")
+    p.lua.execute("RET.InvisibleButton = function(_, id) return id == '##chip_sync' end;"
+                  "RET.GetItemRectMin = function() return 30, 500 end;"
+                  "RET.GetWindowPos = function() return 0, 100 end; RET.GetWindowSize = function() return 400, 600 end")
+    bs.chip()
+    p.lua.execute("RET.InvisibleButton = nil; RET.GetItemRectMax = function() return 60, 520 end")
+    sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": False, "name": "Yitian", "room": "r",
+                                      "songs": [{"song": "Band Song", "head": 4, "by": "Bob", "ts": 0, "lock": None},
+                                                {"song": "Other", "head": 1, "by": "Ann", "ts": 0,
+                                                 "lock": {"memberId": "m2", "name": "Ann", "since": 0}}]})
+    p.lua.execute("UI = {}; RET.BeginPopup = function() return true end;"
+                  "RET.Button = function(_, l) return l == 'Share as new song' end")
+    bs.popup()
+    p.lua.execute("RET.BeginPopup, RET.Button = nil, nil")
+    pos = [u for u in p.lua_list(p.lua.globals().UI) if u.name == "SetNextWindowPos"]
+    check("sync popup: opens upward from the chip, inside the panel",
+          len(pos) == 1 and pos[0].args[3] == 494 and pos[0].args[5] == 0 and pos[0].args[6] == 1,
+          [list(u.args.values()) for u in pos])
+    texts = [u.args[2] for u in p.lua_list(p.lua.globals().UI) if u.name in ("Text", "TextColored") and u.args.n >= 2]
+    check("sync popup: a local project lists the band's songs", "Band Song" in texts and "Other" in texts, texts)
+    cmds = sync_cmds(p)
+    check("sync: Share binds under a new name only", ("bind '%s' --new --song 'Song'" % proj) in cmds[-1], cmds[-1:])
+    sync_answer(p, cmds[-1], {"song": "Song", "head": 0, "base": 0})
+    check("sync: and commits version 1 right away", ("commit '%s'" % proj) in sync_cmds(p)[-1], sync_cmds(p)[-1:])
+    sync_answer(p, sync_cmds(p)[-1], {"n": 1, "uploaded": 1, "bytes": 1, "files": 1, "lock": None})
+    sync_answer(p, sync_cmds(p)[-1], {"joined": True, "bound": True, "song": "Song", "base": 1, "head": 1, "lock": None,
+                                      "changed": [], "versions": [], "me": "m1", "name": "Yitian",
+                                      "songs": [{"song": "Band Song", "head": 4, "by": "Bob", "ts": 0, "lock": None},
+                                                {"song": "Song", "head": 1, "by": "Yitian", "ts": 0, "lock": None}]})
+
+    other = p.tmp / "Hibiki Songs" / "Band Song"
+    other.mkdir(parents=True)
+    (other / "Band.RPP").write_text("<REAPER_PROJECT\n>\n")
+    p.lua.execute("CMD_IDS = {}; reaper.Main_OnCommand = function(id) CMD_IDS[#CMD_IDS + 1] = id end;"
+                  "RET.BeginPopup = function() return true end;"
+                  "RET.InvisibleButton = function(_, id) return id == '##chip_syncopen1' end")
+    bs.popup()
+    p.lua.execute("RET.BeginPopup, RET.InvisibleButton = nil, nil")
+    cmds = sync_cmds(p)
+    check("sync: Open asks the CLI for the song's folder", "sync --json open 'Band Song'" in cmds[-1], cmds[-1:])
+    sync_answer(p, cmds[-1], {"n": 4, "by": "Bob", "rpp": str(other / "Band.RPP"), "meta": {}, "downloaded": 1})
+    check("sync: the song opens in a new tab", p.lua_list(p.lua.globals().CMD_IDS) == [40859]
+          and p.lua_list(p.lua.globals().OPENED)[-1] == "noprompt:" + str(other / "Band.RPP"),
+          p.lua_list(p.lua.globals().OPENED))
 
 
 def test_sync_watch():
@@ -1721,7 +1772,7 @@ def test_sync_watch():
                                   {"seq": 9, "kind": "version", "song": "Band Song", "n": 5, "by": "Bob",
                                    "message": "drums"}]})
     check("sync watch: this song's new version is shown and the status re-read",
-          bs.SY.note == "Bob shared v5: drums" and "status" in sync_cmds(p)[-1], bs.SY.note)
+          bs.SY.note == "Bob shared version 5: drums" and "status" in sync_cmds(p)[-1], bs.SY.note)
 
 
 def test_sync_error_shown():

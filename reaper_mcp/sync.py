@@ -366,6 +366,8 @@ def cmd_bind(a):
         raise SyncError("song names: letters, digits, space, _ . - (max 64)")
     cli = Client(load_config())
     info = ok(cli.req("GET", cli.song_path(a.song)))
+    if a.new and (info["head"] or info["lock"]):
+        raise SyncError(f"the band already has a song called {a.song!r}: pick another name")
     state.update(song=a.song, base=state.get("base", 0) if state.get("song") == a.song else 0)
     state.setdefault("snapshot", {})
     write_state(root, state)
@@ -382,19 +384,18 @@ def cmd_status(a):
         out(a, {"joined": False, "bound": False}, "not joined: `hibiki sync join <invite link> --name <your name>`")
         return 0
     cfg = load_config()
+    cli = Client(cfg)
+    songs = [{"song": s["song"], "head": s.get("head", 0), "by": s.get("name") or "", "ts": s.get("ts") or 0,
+              "lock": s.get("lock")} for s in ok(cli.req("GET", "/songs"))]
     if not state.get("song"):
-        cli = Client(cfg)
-        songs = ok(cli.req("GET", "/songs"))
-        out(a, {"joined": True, "bound": False, "name": cfg.get("name"), "room": cfg.get("room"),
-                "songs": [s["song"] for s in songs]},
+        out(a, {"joined": True, "bound": False, "name": cfg.get("name"), "room": cfg.get("room"), "songs": songs},
             "not bound: `hibiki sync bind <project.RPP> --song NAME`")
         return 0
-    cli = Client(cfg)
     info = ok(cli.req("GET", cli.song_path(state["song"]) + "?limit=10"))
     changed = changed_paths(root, state.get("snapshot", {})) if state.get("snapshot") else None
     data = {"joined": True, "bound": True, "song": state["song"], "base": state.get("base", 0), "head": info["head"],
             "lock": info["lock"], "changed": changed, "versions": info["versions"], "me": cfg.get("id"),
-            "name": cfg.get("name"), "rpp": os.path.join(root, state["rpp"])}
+            "name": cfg.get("name"), "rpp": os.path.join(root, state["rpp"]), "songs": songs}
     lk = info["lock"]
     text = [f"song {state['song']}: you have v{data['base']}, server v{info['head']}"
             + (" (pull needed)" if info["head"] > data["base"] else ""),
@@ -570,6 +571,30 @@ def cmd_clone(a):
     return cmd_pull(a)
 
 
+SONGS_DIR = os.path.join(os.path.expanduser("~"), "Documents", "Hibiki Songs")
+
+
+def cmd_open(a):
+    """The folder for a band song: an existing copy of it is reused as is (the panel pulls it if it's behind and
+    untouched), otherwise the song is cloned into a new folder under ~/Documents/Hibiki Songs."""
+    base = os.path.join(os.path.abspath(os.path.expanduser(a.dir or SONGS_DIR)), a.song)
+    for i in range(1, 100):
+        root = base if i == 1 else f"{base} {i}"
+        st = os.path.join(root, STATE)
+        if os.path.exists(st):
+            with open(st, encoding="utf-8") as f:
+                state = json.load(f)
+            if state.get("song") == a.song and os.path.exists(os.path.join(root, state.get("rpp", ""))):
+                out(a, {"rpp": os.path.join(root, state["rpp"]), "cloned": False}, os.path.join(root, state["rpp"]))
+                return 0
+        if not os.path.exists(root) or not os.listdir(root):
+            break
+    else:
+        raise SyncError(f"no free folder for {a.song!r} in {os.path.dirname(base)}")
+    a.dir, a.version = root, None
+    return cmd_clone(a)
+
+
 def cmd_baseline(a):
     """The panel restored live tracks (or thawed frozen ones) right after a commit/pull: the .RPP on disk now
     stands for the synced version, so it mustn't count as a local change."""
@@ -659,11 +684,16 @@ def parser():
     b = sub.add_parser("bind", help="tie a project (.RPP) to a song name")
     b.add_argument("project")
     b.add_argument("--song", required=True)
+    b.add_argument("--new", action="store_true", help="refuse a song name the room already has")
     b.set_defaults(fn=cmd_bind)
     cl = sub.add_parser("clone", help="download a song into a new empty folder")
     cl.add_argument("song")
     cl.add_argument("dir")
     cl.set_defaults(fn=cmd_clone)
+    op = sub.add_parser("open", help="get a band song into its own folder (reuses an existing copy)")
+    op.add_argument("song")
+    op.add_argument("--dir", help="parent folder (default ~/Documents/Hibiki Songs)")
+    op.set_defaults(fn=cmd_open)
     st = sub.add_parser("status", help="versions, lock, local changes")
     st.add_argument("project")
     st.set_defaults(fn=cmd_status)
