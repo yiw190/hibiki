@@ -1336,24 +1336,17 @@ end
 -- versioned asset folder, so it's loaded by family name; ReaImGui resolves that through the system.
 -- Windows: Microsoft YaHei UI (ships with Windows, has a bold) and Consolas
 local CJK = WIN and 'Microsoft YaHei UI' or 'PingFang SC'
+-- Without the PingFang asset, macOS resolves the name to PingFangUI.ttc, whose hvgl outlines ReaImGui cannot load.
+-- Hiragino Sans GB always ships: faces 0 (W3) and 2 (W6).
+local HIRAGINO = not WIN and sh('/bin/ls /System/Library/Fonts/PingFang.ttc '
+  .. '/System/Library/AssetsV2/com_apple_MobileAsset_Font*/*/AssetData/PingFang.ttc 2>/dev/null') == ''
+  and '/System/Library/Fonts/Hiragino Sans GB.ttc'
 local F = {
-  reg = ImGui.CreateFont(CJK),
-  bold = ImGui.CreateFont(CJK, ImGui.FontFlags_Bold),
+  reg = HIRAGINO and font_file(HIRAGINO, 0) or ImGui.CreateFont(CJK),
+  bold = HIRAGINO and font_file(HIRAGINO, 2) or ImGui.CreateFont(CJK, ImGui.FontFlags_Bold),
   mono = WIN and ImGui.CreateFont('Consolas') or font_file('/System/Library/Fonts/Menlo.ttc', 0) or ImGui.CreateFont('monospace'),
 }
 for _, f in pairs(F) do ImGui.Attach(ctx, f) end
--- Without the downloadable PingFang asset, macOS resolves the name to PingFangUI.ttc, whose hvgl outlines ReaImGui
--- cannot load. That only shows on first use, so try the font here and fall back to Hiragino Sans GB (W3 / W6).
-if pcall(ImGui.PushFont, ctx, F.reg, 13) then
-  ImGui.PopFont(ctx)
-elseif not WIN then
-  local file = '/System/Library/Fonts/Hiragino Sans GB.ttc'
-  ImGui.Detach(ctx, F.reg)
-  ImGui.Detach(ctx, F.bold)
-  F.reg, F.bold = ImGui.CreateFontFromFile(file, 0), ImGui.CreateFontFromFile(file, 2)
-  ImGui.Attach(ctx, F.reg)
-  ImGui.Attach(ctx, F.bold)
-end
 
 -- Latin text follows the REAPER theme's UI font. The .ReaperTheme stores fonts as LOGFONT hex (face name from byte
 -- 28); the face used most is the theme's UI font. It usually has no CJK glyphs and ReaImGui has no glyph fallback,
