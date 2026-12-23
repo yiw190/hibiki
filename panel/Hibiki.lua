@@ -1834,7 +1834,7 @@ local function ctx_tag(m, id)
   end
   local tw, sw = cw.tw, cw.sw
   local x, y = ImGui.GetCursorScreenPos(ctx)
-  ImGui.InvisibleButton(ctx, '##ctxtag_' .. tostring(id), math.min(10 + tw + sw, ImGui.GetContentRegionAvail(ctx)), lh + 2)
+  ImGui.InvisibleButton(ctx, '##ctxtag_' .. tostring(id), math.min(10 + tw + sw, (ImGui.GetContentRegionAvail(ctx))), lh + 2)
   local dl = ImGui.GetWindowDrawList(ctx)
   ImGui.DrawList_AddRectFilled(dl, x + 1, y + 1 + lh / 2 - 4, x + 4, y + 1 + lh / 2 + 4, C.led, 1.5)
   ImGui.DrawList_AddText(dl, x + 10, y + 1, C.lane_text, title)

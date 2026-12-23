@@ -885,6 +885,17 @@ def test_window_cost_is_constant():
           counts[3000] <= counts[100] + 10, counts)
 
 
+def test_context_tag_ignores_height():
+    p = _loaded(1)
+    p.S.msgs[1]._had, p.S.msgs[1]._ctx, p.S.msgs[1]._body = True, "\nproject: Song\n", "question 0"
+    lay = p.lua.globals().LAYOUT(400, 600)
+    p.lua.execute("RET.GetContentRegionAvail = function() return 400, 0 end")  # the log is filled to the last pixel
+    calls, _ = _frame(p, lay)
+    widths = [c.args[3] for c in calls if c.name == "InvisibleButton" and "##ctxtag_" in c.args[2]]
+    # 10 px LED + "REAPER context" + "Song" + 8 px gap, 7 px per character
+    check("context tag: as wide as its text when no height is left (ImGui asserts on 0)", widths == [10 + 98 + 28 + 8], widths)
+
+
 def test_window_grows_at_top_and_keeps_position():
     p = _loaded(1500)
     lay = p.lua.globals().LAYOUT(400, 600)
