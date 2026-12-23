@@ -297,6 +297,30 @@ def test_connect_mid_turn_uses_replay():
           p.S.live[1].text == "so far" and p.S.active and not find(p.requests(), "GET", "/messages"))
 
 
+def test_switch_to_running_turn_shows_reply_once():
+    turn = [{"type": "user", "id": "u1", "content": {"text": "q"}},
+            {"type": "assistant", "id": "a1", "content": {"text": "half a reply"}, "toolCalls": [{"name": "ls"}]}]
+    for order in ("transcript first", "replay first"):
+        p = Panel(SESSION)
+        (req,) = find(p.boot(), "GET", "/sessions/s1/messages")
+        replay = ({"type": "connected", "isActive": True}, {"type": "tool_use_ready", "toolName": "ls"},
+                  {"type": "stream_delta", "text": "half a reply"})
+        if order == "transcript first":
+            p.reply(req, 200, turn)
+            p.sse(*replay)
+        else:
+            p.sse(*replay)
+            p.reply(req, 200, turn)
+        shown = [m.text for m in p.lua_list(p.S.msgs)] + [b.text for b in p.lua_list(p.S.live) if b.kind == "text"]
+        check("running turn (%s): the reply shows once" % order, shown == ["q", "half a reply"], shown)
+        p.sse({"type": "stream_delta", "text": ", more"}, {"type": "session_idle"})
+        req = [r for r in p.requests() if r.method == "GET" and "/sessions/s1/messages" in r.url][-1]
+        p.reply(req, 200, [turn[0], dict(turn[1], content={"text": "half a reply, more"})])
+        shown = [m.text for m in p.lua_list(p.S.msgs)] + [b.text for b in p.lua_list(p.S.live)]
+        check("running turn (%s): settles into the transcript at idle" % order,
+              shown == ["q", "half a reply, more"], shown)
+
+
 def test_session_error_code_and_resume():
     p = Panel(SESSION)
     p.boot()

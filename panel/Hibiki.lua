@@ -386,6 +386,10 @@ local function refresh_messages(full)
         end
       end
     end
+    -- an ACP turn still running: the gateway replays its reply into the live view on connect, so the transcript's
+    -- copy is left out (and the live view and queue stay) or the reply shows twice
+    local open = S.active and is_acp()
+    if open and #out > 0 and out[#out].role == 'assistant' then out[#out] = nil end
     local old = {}
     for i = keep + 1, #S.msgs do local m = S.msgs[i]; old[m.role .. '\0' .. m.text] = m end
     for _, m in ipairs(out) do
@@ -399,7 +403,7 @@ local function refresh_messages(full)
     else
       S.msgs = out
     end
-    S.live, S.queued = {}, {}
+    if not open then S.live, S.queued = {}, {} end
   end)
 end
 
@@ -545,7 +549,11 @@ local function on_event(d)
   if t == 'connected' then
     S.active = d.isActive == true
     -- the gateway replays an ACP turn in progress right after this event; start the live view from that replay
-    if S.active and is_acp() then S.live = {} end
+    -- (a transcript that loaded first already holds that reply: drop it, the replay stands for it)
+    if S.active and is_acp() then
+      S.live = {}
+      if #S.msgs > 0 and S.msgs[#S.msgs].role == 'assistant' then S.msgs[#S.msgs] = nil end
+    end
     -- a turn that ended while we weren't subscribed (late first subscribe, reconnect) only shows in the transcript
     if not S.active then refresh_messages(true) end
   elseif t == 'session_active' and #S.queued > 0 and #S.live > 0 then
